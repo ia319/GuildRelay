@@ -62,6 +62,15 @@ def local(page):
     assert page.inner_text("#setupTitle") == "Credential store unavailable"
     assert page.inner_text("#connect") == "Use a temporary session"
     assert page.locator("summary").is_hidden()
+    assert page.locator("#removeInvalid").is_hidden()
+    page.evaluate("""() => {
+      response = {...response, reason:'invalid_saved_connection'};
+      return refresh();
+    }""")
+    page.click("#removeInvalid")
+    assert not page.evaluate("calls.some(v=>v.op==='forget_invalid')")
+    page.locator("dialog").get_by_role("button", name="Remove invalid connection").click()
+    assert page.evaluate("calls.filter(v=>v.op==='forget_invalid').length") == 1
     fits(page)
     page.evaluate("""() => {
       response = {bot:'<img src=x onerror=fail()>',connection:'configured',subscriptions:[]};

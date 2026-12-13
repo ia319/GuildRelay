@@ -67,9 +67,7 @@ fn connect(runtime: &mut Option<Runtime>, input: &str) -> relay::Result<()> {
         return Err(relay::Error::Conflict);
     }
     let Credentials { token, save } = serde_json::from_str(input)?;
-    let account = Account::connect(token, |link| {
-        let _ = open_link(link);
-    })?;
+    let account = Account::connect(token, open_link)?;
     let session = Runtime::open(account.clone(), !save)?;
     if save {
         account.save()?;

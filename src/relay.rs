@@ -175,14 +175,14 @@ pub(crate) fn lock(name: &str) -> Result<File> {
 
 impl Catalog {
     pub fn open(account: &Account) -> Result<Self> {
+        Self::new(Self::open_store()?, account.user, account.bot)
+    }
+
+    pub(crate) fn open_store() -> Result<Store> {
         let guard = lock("database.lock")?;
         guard.lock()?;
         let key = access::database_key()?;
-        Self::new(
-            Store::open(&directory()?.join("state.db"), &key)?,
-            account.user,
-            account.bot,
-        )
+        Ok(Store::open(&directory()?.join("state.db"), &key)?)
     }
 
     pub fn in_memory(account: &Account) -> Result<Self> {

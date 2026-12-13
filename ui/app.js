@@ -227,6 +227,7 @@ async function refresh() {
     const data = await refreshing;
     const ready = Boolean(data.subscriptions);
     const locked = data.reason === "credential_store_unavailable";
+    const invalid = data.reason === "invalid_saved_connection";
     const noTarget = data.reason === "missing_host_identity";
     el("setupTitle").textContent = locked ? "Credential store unavailable" :
       noTarget ? "Select a conversation" : "Connect Discord";
@@ -235,6 +236,12 @@ async function refresh() {
       : noTarget ? "Open the panel from a conversation with a trusted host identity, or manage subscriptions on your computer." : defaultHint;
     el("connectLabel").textContent = bridge.local ? (locked ? "Use a temporary session" : "Connect bot") : "Open locally";
     el("setup").querySelector("details").hidden = locked || noTarget;
+    el("removeInvalid").hidden = !invalid || !bridge.local;
+    if (invalid) {
+      el("setupTitle").textContent = "Saved connection is unreadable";
+      el("setupHint").textContent = "Remove the invalid credential locally before saving a new connection. Encrypted subscriptions stay on this PC.";
+      if (bridge.local) el("connectLabel").textContent = "Use a temporary session";
+    }
     el("setup").hidden = ready;
     el("privacy").hidden = ready || noTarget;
     el("lifetime").hidden = !ready;
@@ -274,6 +281,12 @@ sheet.onclose = () => {
 };
 action(el("account"), settings);
 action(el("connect"), connect);
+action(el("removeInvalid"), () => confirmChange("Remove invalid connection",
+  "Remove the unreadable Discord credential from this computer? You will need to reconnect.", async () => {
+    await request("forget_invalid");
+    sheet.close();
+    await refresh();
+  }));
 for (const help of document.querySelectorAll("[data-help]")) {
   action(help, () => request("help", { page: help.dataset.help }));
 }

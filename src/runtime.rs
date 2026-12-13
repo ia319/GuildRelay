@@ -81,8 +81,36 @@ impl Runtime {
         })
     }
 
-    pub(crate) fn current_credentials(&self) -> bool {
-        self.temporary || self.account.matches_saved()
+    pub(crate) fn current_credentials(&self) -> access::Result<bool> {
+        if self.temporary {
+            Ok(true)
+        } else {
+            self.account.matches_saved()
+        }
+    }
+
+    /// Corruption hides the account ID, so check all owners before allowing
+    /// explicit removal. Never treat a locked store as a corrupt entry.
+    pub(crate) fn forget_invalid_credential() -> Result<()> {
+        if crate::relay::directory()?.join("state.db").try_exists()? {
+            let store = Catalog::open_store()?;
+            let mut stmt = store.db.prepare(
+                "SELECT json_extract(CAST(data AS TEXT),'$.owner') FROM bindings
+                WHERE json_extract(CAST(data AS TEXT),'$.state')='listening'",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let owner: String = row.get(0)?;
+                if is_alive(&owner) {
+                    return Err(Error::Conflict);
+                }
+            }
+        }
+        if !matches!(Account::saved(), Err(access::Error::InvalidCredential)) {
+            return Err(Error::Conflict);
+        }
+        Account::forget()?;
+        Ok(())
     }
 
     pub fn list(&self, conversation: Option<&str>) -> Result<Vec<Subscription>> {
@@ -327,7 +355,7 @@ impl Runtime {
         // Another window can revoke credentials while this owner is idle.
         // Do not wait for a new control request before dropping its listener.
         if Instant::now() >= self.credential_check {
-            if !self.current_credentials() {
+            if !matches!(self.current_credentials(), Ok(true)) {
                 self.stop();
                 return Err(Error::Access(access::Error::Credential));
             }

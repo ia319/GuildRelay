@@ -61,7 +61,13 @@ fn main() -> ExitCode {
         match rpassword::prompt_password("Discord bot token (hidden): ")
             .map_err(|_| guild_relay::access::Error::Credential)
             .and_then(|token| {
-                Account::connect(token, |link| eprintln!("Authorize in your browser: {link}"))
+                use std::io::Write;
+                Account::connect(token, |link| {
+                    writeln!(
+                        std::io::stderr().lock(),
+                        "Authorize in your browser: {link}"
+                    )
+                })
             })
             .and_then(|account| account.save())
         {

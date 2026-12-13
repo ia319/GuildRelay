@@ -55,7 +55,7 @@ impl Approval {
             *runtime = Some(Runtime::open(access::Account::saved()?, false)?);
         }
         let r = runtime.as_mut().ok_or(Error::Denied)?;
-        if !r.current_credentials()
+        if !r.current_credentials()?
             || response["bot"] != r.account.bot.to_string()
             || response["user"] != r.account.user.to_string()
         {

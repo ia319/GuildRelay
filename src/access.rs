@@ -25,6 +25,16 @@ pub enum Error {
         "The credential store is unavailable. Restore access or use a session-only connection."
     )]
     Credential,
+    #[error("The saved connection is invalid. Remove it locally before reconnecting.")]
+    InvalidCredential,
+    #[error(
+        "The operating system could not supply secure randomness. Retry after restoring system access."
+    )]
+    Randomness,
+    #[error(
+        "Could not open Discord authorization. Check the default browser or use the connect command."
+    )]
+    Browser,
     #[error(
         "Discord authorization failed. Check the bot token, user grant and registered redirect URI."
     )]
@@ -47,7 +57,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn random_key() -> Result<Zeroizing<[u8; 32]>> {
     let mut key = Zeroizing::new([0u8; 32]);
-    getrandom::fill(&mut *key).map_err(|_| Error::Credential)?;
+    getrandom::fill(&mut *key).map_err(|_| Error::Randomness)?;
     Ok(key)
 }
 
@@ -152,8 +162,8 @@ pub struct Account {
 }
 
 impl Account {
-    pub(crate) fn matches_saved(&self) -> bool {
-        Self::saved().is_ok_and(|saved| {
+    pub(crate) fn matches_saved(&self) -> Result<bool> {
+        Self::saved().map(|saved| {
             self.bot == saved.bot
                 && self.user == saved.user
                 && self.token == saved.token
@@ -219,7 +229,7 @@ impl Account {
     }
     /// The callback receives a user-facing authorization URL. Call from an explicit
     /// local setup action. The one-time listener accepts loopback requests only.
-    pub fn connect(token: String, show: impl FnOnce(&str)) -> Result<Self> {
+    pub fn connect(token: String, show: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Self> {
         let token = Zeroizing::new(token);
         if token.is_empty() || token.chars().any(char::is_whitespace) {
             return Err(Error::Unauthorized);
@@ -260,7 +270,7 @@ impl Account {
         listener
             .set_nonblocking(true)
             .map_err(|_| Error::Callback)?;
-        show(link.as_str());
+        show(link.as_str()).map_err(|_| Error::Browser)?;
         let deadline = Instant::now() + Duration::from_secs(180);
         let code = loop {
             if Instant::now() >= deadline {
@@ -379,8 +389,16 @@ impl Account {
                 _ => Error::Credential,
             },
         )?);
+        Self::decode(&stored)
+    }
+
+    #[cfg(any(windows, test))]
+    fn decode(stored: &[u8]) -> Result<Self> {
         let (bot, user, name, token, bearer): (Id, Id, String, String, String) =
-            serde_json::from_slice(&stored).map_err(|_| Error::Credential)?;
+            serde_json::from_slice(stored).map_err(|_| Error::InvalidCredential)?;
+        if token.is_empty() || bearer.is_empty() {
+            return Err(Error::InvalidCredential);
+        }
         Ok(Self {
             bot,
             user,
@@ -508,6 +526,16 @@ fn callback_code(request: &str, state: &str) -> Option<Result<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_secrets_are_distinct_from_unavailable_storage() {
+        for raw in ["broken", r#"["1","2","name","","invalid"]"#] {
+            assert!(matches!(
+                Account::decode(raw.as_bytes()),
+                Err(Error::InvalidCredential)
+            ));
+        }
+        assert!(Account::decode(br#"["1","2","name","test","synthetic"]"#).is_ok());
+    }
     #[test]
     fn member_denials_override_role_grants() {
         use serde_json::json;

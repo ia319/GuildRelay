@@ -68,15 +68,30 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
     let Ok(scope) = caller.scope() else {
         return Ok(handoff("missing_host_identity", "open_local_panel"));
     };
-    if runtime.as_ref().is_some_and(|r| !r.current_credentials()) {
+    if request.op == "forget_invalid" {
+        if scope.is_some() || runtime.is_some() {
+            return Err(Error::Denied);
+        }
+        Runtime::forget_invalid_credential()?;
+        return Ok(json!({"status":"disconnected"}));
+    }
+    if runtime
+        .as_ref()
+        .is_some_and(|r| !matches!(r.current_credentials(), Ok(true)))
+    {
         *runtime = None;
-        return Ok(handoff("credentials_changed", "reload_connection"));
+        if request.op != "status" && request.op != "list" {
+            return Ok(handoff("credentials_changed", "reload_connection"));
+        }
     }
     if runtime.is_none() {
         let account = match Account::saved() {
             Ok(account) => account,
             Err(crate::access::Error::NotConnected) => {
                 return Ok(handoff("bot_not_connected", "open_connection_panel"));
+            }
+            Err(crate::access::Error::InvalidCredential) => {
+                return Ok(handoff("invalid_saved_connection", "open_local_panel"));
             }
             Err(_) => {
                 return Ok(handoff(
