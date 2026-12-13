@@ -148,6 +148,15 @@ pub struct Account {
 }
 
 impl Account {
+    pub(crate) fn matches_saved(&self) -> bool {
+        Self::saved().is_ok_and(|saved| {
+            self.bot == saved.bot
+                && self.user == saved.user
+                && self.token == saved.token
+                && self.bearer == saved.bearer
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Self {
         Self {

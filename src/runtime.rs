@@ -25,6 +25,7 @@ struct Stream {
 pub struct Runtime {
     pub(crate) catalog: Catalog,
     pub(crate) account: Account,
+    pub(crate) temporary: bool,
     owner: String,
     guard: Option<tempfile::NamedTempFile>,
     stream: Option<Stream>,
@@ -66,6 +67,7 @@ impl Runtime {
         };
         Ok(Self {
             account,
+            temporary,
             catalog,
             owner: String::new(),
             guard: None,
@@ -75,6 +77,10 @@ impl Runtime {
             next_delivery: Instant::now(),
             cleanup: Instant::now(),
         })
+    }
+
+    pub(crate) fn current_credentials(&self) -> bool {
+        self.temporary || self.account.matches_saved()
     }
 
     pub fn list(&self, conversation: Option<&str>) -> Result<Vec<Subscription>> {
@@ -568,6 +574,7 @@ impl Runtime {
         }
         Ok(
             json!({"bot":self.account.name,"bot_id":self.account.bot,"subscriptions":rows,
+            "temporary":self.temporary,
             "connection":match &self.stream {Some(s) if s.ready=>"ready",Some(_)=>"connecting",None=>"configured"}}),
         )
     }

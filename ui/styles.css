@@ -1,0 +1,126 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#fff, #171717);
+  --soft: light-dark(#f6f6f6, #232323);
+  --hover: light-dark(#ededed, #303030);
+  --ink: light-dark(#171717, #f5f5f5);
+  --muted: light-dark(#656565, #b2b2b2);
+  --line: light-dark(#e5e5e5, #383838);
+  --warn: light-dark(#a52a20, #f6a399);
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+  overflow-wrap: anywhere;
+}
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+body, h1, h2, h3, p { margin: 0 }
+body { min-height: 100svh; display: flex; flex-direction: column }
+h1, h2, h3, .brand { font-weight: 600; line-height: 1.22; letter-spacing: -.035em }
+h1 { font-size: 26px }
+h2 { font-size: 20px }
+h3 { font-size: 16px }
+p, small, #connection, footer { color: var(--muted) }
+small, .foot, #connection, footer { font-size: 13px }
+svg { flex: none; display: block }
+button, input, select, textarea {
+  font: inherit; color: inherit; background: var(--page);
+  border: 1px solid var(--line); padding: 9px 12px; border-radius: 10px; max-width: 100%;
+}
+button, summary { font-weight: 500; cursor: pointer }
+button { border-radius: 999px; padding: 7px 16px }
+button:hover { background: var(--soft) }
+button:disabled { cursor: wait; opacity: .6 }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 3px }
+.primary { background: var(--ink); color: var(--page); border-color: transparent; font-weight: 600 }
+.primary:hover { background: light-dark(#383838, #ddd) }
+.primary:focus-visible { outline-color: var(--ink) }
+.link { border: 0; background: none; padding: 0; text-underline-offset: 3px }
+.link:hover { text-decoration: underline; background: none }
+.danger, #error, .blocked { color: var(--warn) }
+.listening { color: light-dark(#21704c, #91d6b6) }
+header, .bar, .brand, .actions, footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px }
+header, .bar { justify-content: space-between }
+header { padding: 23px clamp(18px, 3vw, 36px) }
+.brand { font-size: 19px; gap: 9px; letter-spacing: -.045em }
+#connection::before {
+  content: ""; display: inline-block; vertical-align: 2px;
+  margin-right: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+}
+#connection::before { background: light-dark(#b5b5b5, #7e7e7e) }
+#connection[data-state="ready"]::before { background: light-dark(#228758, #91d6b6) }
+main { width: min(100%, 1060px); padding: 20px clamp(18px, 4vw, 44px); margin-inline: auto; flex: 1; display: flex; flex-direction: column }
+footer { justify-content: center; gap: 7px; padding: 18px 12px 28px; text-align: center }
+
+/* Center the first action even when the panel is embedded in a narrow view. */
+#setup { width: min(100%, 470px); text-align: center; margin: auto; padding-bottom: 20px }
+.courier { width: clamp(96px, 19vh, 130px); max-width: 60%; margin: 0 auto 16px }
+#setupTitle { font-size: clamp(27px, 4vw, 35px); letter-spacing: -.045em; text-wrap: balance }
+#setupHint { font-size: 16px; line-height: 1.55; max-width: 392px; margin: 12px auto 26px; text-wrap: balance }
+#connect {
+  display: inline-flex; align-items: center; justify-content: center; gap: 14px;
+  padding: 12px 25px; min-height: 46px; line-height: 1.3; font-size: 15px;
+}
+#removeInvalid { display: block; margin: 14px auto 0 }
+details { text-align: left; border-top: 1px solid var(--line); padding-top: 14px }
+summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0 }
+summary::-webkit-details-marker { display: none }
+summary::after {
+  content: ""; width: 6px; height: 6px; flex: none; margin: -3px 3px 0 0;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+details[open] > summary::after { transform: rotate(225deg); margin-top: 3px }
+#setup details { border: 0; padding-top: 0; margin-top: 14px }
+#setup summary { width: fit-content; margin: 0 auto; padding: 7px; color: var(--muted); font-weight: 400 }
+#setup summary:hover { color: var(--ink) }
+#setup:has(details[open]) .courier { display: none }
+ol { margin: 10px 0 0; padding: 18px 20px 18px 38px; border-radius: 16px; background: var(--soft) }
+li { padding-left: 4px }
+li::marker { color: var(--muted) }
+li + li { margin-top: 10px }
+li .link { text-decoration: underline; text-decoration-color: var(--muted) }
+code, pre { user-select: all; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere }
+pre { padding: 14px; background: var(--soft); border-radius: 10px; max-height: 40vh; overflow: auto; margin: 0 }
+
+/* The local and embedded views share the same controls and dialog styles. */
+.bar { margin-bottom: 20px }
+#body, #list, .stack, form { display: grid; gap: 16px }
+#list { align-items: start }
+.surface { padding: 18px; border-radius: 16px }
+.empty { text-align: center; padding: 14vh 0 }
+article { border: 1px solid var(--line) }
+.foot { text-align: center; margin-top: 28px }
+#notice { margin: 0 auto 16px; padding: 12px 18px; background: var(--soft); border-radius: 12px }
+dialog {
+  width: min(545px, 95%); max-height: 92svh; color: inherit; background: var(--page);
+  border: 1px solid var(--line); border-radius: 22px; padding: clamp(18px, 4vw, 28px);
+  box-shadow: 0 20px 70px #0002;
+}
+dialog::backdrop { background: #0005 }
+#close { font-size: 21px; line-height: 1; width: 32px; height: 32px; border: none; padding: 0 }
+#body .actions { justify-content: flex-end }
+#error { margin-top: 16px }
+label { display: grid; gap: 6px; font-weight: 500 }
+input, select, textarea { font-weight: 400; width: 100% }
+label:has(input[type=checkbox]) { display: flex; align-items: center; font-weight: 400 }
+input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--ink) }
+.credentials main { padding: 24px; justify-content: center }
+.credentials form { gap: 12px }
+.credentials button { margin-top: 4px; padding-block: 11px }
+@media (max-width: 460px) {
+  header { padding-block: 17px }
+  .brand { font-size: 17px; gap: 6px }
+  .brand svg { width: 23px; height: 23px }
+  #connection, footer { font-size: 12px }
+  .surface { padding: 15px }
+  button { padding-inline: 12px }
+  #setupHint { font-size: 15px }
+  #connect { font-size: 14px }
+}
+@media (max-height: 530px) {
+  header { padding-block: 12px }
+  .courier { width: 80px; margin-bottom: 12px }
+  #setup { padding-bottom: 0 }
+  #setupHint { margin: 8px auto 16px }
+  footer { padding-block: 12px }
+}

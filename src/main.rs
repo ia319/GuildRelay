@@ -3,12 +3,16 @@ use std::env;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+#[cfg(all(windows, feature = "desktop"))]
+mod desktop;
+
 const HELP: &str = "GuildRelay
 
-Usage: guild-relay [OPTIONS] [connect|bind|stdio|mcp]
+Usage: guild-relay [OPTIONS] [connect|bind|panel|stdio|mcp]
 
   connect        Link a Discord bot and subscriber on this computer
   bind           Approve an exact source and conversation interactively
+  panel          Open the local management window on Windows
   stdio          Read one JSON request per line until EOF
   mcp            Serve the GuildRelay MCP tools over stdio
 
@@ -23,6 +27,15 @@ fn main() -> ExitCode {
         println!("{HELP}");
     } else if args == ["--version"] || args == ["-V"] {
         println!("GuildRelay {}", env!("CARGO_PKG_VERSION"));
+    } else if args == ["panel"] {
+        #[cfg(all(windows, feature = "desktop"))]
+        match desktop::run() {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(e) => eprintln!("Could not open the panel. Check WebView2 or use the CLI. {e}"),
+        }
+        #[cfg(not(all(windows, feature = "desktop")))]
+        eprintln!("The local panel needs a Windows desktop build with WebView2. Use the CLI.");
+        return ExitCode::FAILURE;
     } else if args == ["bind"] && std::io::stdin().is_terminal() {
         if let Err(e) = bind() {
             eprintln!("{e}");

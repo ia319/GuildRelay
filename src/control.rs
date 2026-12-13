@@ -67,14 +67,36 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
     let Ok(scope) = caller.scope() else {
         return Ok(handoff("missing_host_identity", "open_local_panel"));
     };
+    if runtime.as_ref().is_some_and(|r| !r.current_credentials()) {
+        *runtime = None;
+        return Ok(handoff("credentials_changed", "reload_connection"));
+    }
     if runtime.is_none() {
         let Ok(account) = Account::saved() else {
             return Ok(handoff("bot_not_connected", "open_connection_panel"));
         };
         *runtime = Some(Runtime::open(account, false)?);
     }
-    let runtime = runtime.as_mut().ok_or(Error::Denied)?;
     let local = scope.is_none();
+    if request.op == "forget" {
+        if !local {
+            return Err(Error::Denied);
+        }
+        let current = runtime.as_ref().ok_or(Error::Denied)?;
+        if current
+            .list(None)?
+            .iter()
+            .any(|s| s.state == State::Listening)
+        {
+            return Err(Error::Conflict);
+        }
+        if !current.temporary {
+            Account::forget()?;
+        }
+        *runtime = None;
+        return Ok(json!({"status":"disconnected"}));
+    }
+    let runtime = runtime.as_mut().ok_or(Error::Denied)?;
     match request.op.as_str() {
         "status" | "list" => return runtime.status(scope),
         "guilds" if local => return Ok(json!({"guilds":runtime.account.guilds()?})),
@@ -280,6 +302,22 @@ pub fn serve(mcp: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_local_users_can_disconnect_the_session() {
+        let mut r = Some(Runtime::open(Account::synthetic(), true).unwrap());
+        let input = json!({"op":"forget"});
+        assert_eq!(
+            invoke(&mut r, &Caller::Agent(Some("test".into())), input.clone())["status"],
+            "error"
+        );
+        assert!(r.is_some());
+        assert_eq!(
+            invoke(&mut r, &Caller::Local, input)["status"],
+            "disconnected"
+        );
+        assert!(r.is_none());
+    }
+
     #[test]
     fn agents_cannot_grant_access_or_use_another_conversation() {
         let mut r = Some(Runtime::open(Account::synthetic(), true).unwrap());
