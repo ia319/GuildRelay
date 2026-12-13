@@ -86,14 +86,14 @@ fn embedded_discovery_never_exposes_credential_entry() {
 
 #[test]
 fn batches_are_scoped_to_the_negotiated_revision() {
-    let batch = json!([{"id":2,"method":"tools/list"},{"method":"notifications/initialized"},
-        {"id":3,"method":"resources/list"},[]]);
+    let batch = json!([{"jsonrpc":"2.0","id":2,"method":"tools/list"},{"jsonrpc":"2.0","method":"notifications/initialized"},
+        {"jsonrpc":"2.0","id":3,"method":"resources/list"},[]]);
     let replies = send(
         "mcp",
         &[
-            json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
             batch.clone(),
-            json!([{"method":"notifications/initialized"}]),
+            json!([{"jsonrpc":"2.0","method":"notifications/initialized"}]),
             json!([]),
         ],
     );
@@ -109,7 +109,7 @@ fn batches_are_scoped_to_the_negotiated_revision() {
     let current = send(
         "mcp",
         &[
-            json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
             batch,
         ],
     );
@@ -121,8 +121,8 @@ fn headless_tools_only_host_returns_actionable_fallback() {
     let replies = send(
         "mcp",
         &[
-            json!({"id":1,"method":"tools/list"}),
-            json!({"id":2,"method":"tools/call","params":{"name":"guild_relay_panel"}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guild_relay_panel"}}),
         ],
     );
     assert!(replies[0]["result"]["tools"][1].get("_meta").is_none());
