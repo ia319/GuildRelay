@@ -107,6 +107,26 @@ def local(page):
     assert page.evaluate("calls.find(v=>v.op==='decide')") == {
         "op":"decide", "approved":True, "request_id":"unique", "bot":"9", "user":"8"}
     page.evaluate("""() => {
+      response = {...response, draft:null, resolution:{request_id:"unique",
+        resolved:{status:"error", reason:"Access denied."}}};
+      return refresh();
+    }""")
+    assert "Approval failed. Access denied." in page.inner_text("#notice")
+    page.evaluate("""() => {
+      const send = bridge.send.bind(bridge);
+      bridge.send = input => input.op === "preview"
+        ? new Promise(resolve => {window.finishPreview = () => resolve({spec:input.spec,source:{name:'news'}})})
+        : send(input);
+    }""")
+    page.click("text=New subscription")
+    page.get_by_label("Discord link").fill("https://discord.com/channels/1/2/6")
+    page.get_by_label("Or enter an ID").fill("reader:sample")
+    page.click("text=Preview")
+    page.wait_for_function("typeof finishPreview === 'function'")
+    page.keyboard.press("Escape")
+    page.evaluate("finishPreview()")
+    assert not page.locator("dialog[open]").count()
+    page.evaluate("""() => {
       response = {...response, subscriptions:[{pending:12,capacity_warning:true,owned_here:true,
         subscription:{id:"a",version:8,owner:"this",state:"listening",
           spec:{guild:"3",channel:"123456789012345678",conversation:"c".repeat(100),

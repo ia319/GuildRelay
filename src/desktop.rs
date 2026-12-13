@@ -81,10 +81,17 @@ fn connect(runtime: &mut Option<Runtime>, input: &str) -> relay::Result<()> {
 fn worker(rx: mpsc::Receiver<Work>, proxy: EventLoopProxy<EventData>, hosted: bool) {
     let mut runtime = None;
     let mut draft = Value::Null;
+    let mut resolution = Value::Null;
     loop {
         let reply = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(Work::Draft(value)) => {
-                draft = value;
+                if value.get("resolved").is_some() {
+                    resolution = value;
+                    draft = Value::Null;
+                } else {
+                    draft = value;
+                    resolution = Value::Null;
+                }
                 None
             }
             Ok(Work::Call(request)) => {
@@ -116,6 +123,7 @@ fn worker(rx: mpsc::Receiver<Work>, proxy: EventLoopProxy<EventData>, hosted: bo
                 } else if hosted && op == "status" {
                     let mut status = control::invoke(&mut runtime, &Caller::Local, request.input);
                     status["draft"] = draft.clone();
+                    status["resolution"] = resolution.clone();
                     status
                 } else if request.input["op"] == "help" {
                     let link = match request.input["page"].as_str() {

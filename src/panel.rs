@@ -61,7 +61,7 @@ impl Approval {
         {
             return Err(Error::Denied);
         }
-        let saved = r.grant(self.spec.take().ok_or(Error::Denied)?)?;
+        let saved = r.grant(self.spec.as_ref().ok_or(Error::Denied)?.clone())?;
         self.outcome = Some(json!({"status":"approved","id":saved.id,"version":saved.version}));
         Ok(())
     }
@@ -143,7 +143,11 @@ impl Panel {
                 #[cfg(all(windows, feature = "desktop"))]
                 if let Some(pipe) = self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
                     use std::io::Write;
-                    let _ = writeln!(pipe, "null");
+                    let _ = writeln!(
+                        pipe,
+                        "{}",
+                        json!({"resolved":approval.outcome,"request_id":approval.id})
+                    );
                 }
             }
         }

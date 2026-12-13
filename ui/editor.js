@@ -9,12 +9,13 @@ async function reviewDraft({ draft, bot_id, user_id, temporary }) {
   };
   const decline = button("Decline", () => decide(false));
   show("Agent request", node("p", "A local agent requested access to Discord messages."), decline);
+  el("body").dataset.request = draft.request_id;
   if (temporary) {
     notice("A session-only connection cannot be shared. Save the connection before reviewing.");
     return;
   }
   const { spec, source } = await request("preview", { spec: draft.spec });
-  if (!decline.isConnected) return;
+  if (!sheet.open || !decline.isConnected) return;
   const approve = button("Approve and save stopped", () => decide(true), "primary");
   show("Agent request", node("h3", "#" + source.name + " → " + spec.conversation),
     node("p", "Review the exact destination, instructions, and rules. Approval allows this agent to start monitoring later."),
@@ -192,7 +193,7 @@ function edit(sub, draft) {
       }
     };
     const checked = await request("preview", { spec });
-    if (!form.isConnected) return;
+    if (!sheet.open || !form.isConnected) return;
     const actions = node("div", null, "actions");
     const save = async start => {
       for (const control of actions.children) control.disabled = true;
