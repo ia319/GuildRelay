@@ -38,6 +38,18 @@ impl Drop for Gateway {
 }
 
 impl Gateway {
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> (SyncSender<Event>, Self) {
+        let (send, events) = mpsc::sync_channel(8);
+        (
+            send,
+            Self {
+                events,
+                stop: Arc::new(AtomicBool::new(false)),
+            },
+        )
+    }
+
     /// Open a stream only after selecting authorized channels. Dropping it requests
     /// cancellation. The owner must still discard queued events after revocation.
     pub fn connect(account: Account) -> Self {

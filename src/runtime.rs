@@ -396,6 +396,31 @@ impl Runtime {
                 Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
+        self.drain_gateway(&mut subscriptions)?;
+        if Instant::now() >= self.next_delivery && self.stream.as_ref().is_some_and(|s| s.ready) {
+            self.next_delivery = Instant::now() + Duration::from_secs(2);
+            let mut sent = std::collections::HashSet::new();
+            for sub in &mut subscriptions {
+                if sub.state != State::Listening {
+                    continue;
+                }
+                if sent.contains(&sub.spec.conversation) {
+                    continue;
+                }
+                let before = sub.last_delivery;
+                if let Err(e) = self.flush(sub) {
+                    self.suspend(sub, e)?;
+                }
+                if before != sub.last_delivery {
+                    sent.insert(sub.spec.conversation.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply a bounded group of dispatches before scheduling any delivery.
+    fn drain_gateway(&mut self, subscriptions: &mut [Subscription]) -> Result<()> {
         for _ in 0..64 {
             let stream = self.stream.as_mut().unwrap();
             match stream.gateway.events.try_recv() {
@@ -455,7 +480,7 @@ impl Runtime {
                         && let Ok(id) = serde_json::from_value::<Id>(data["id"].clone())
                     {
                         self.topics.remove(&id);
-                        for sub in &mut subscriptions {
+                        for sub in subscriptions.iter_mut() {
                             if sub.spec.channel == id {
                                 self.suspend(sub, Error::Access(access::Error::Access))?;
                             } else {
@@ -495,7 +520,7 @@ impl Runtime {
                         if kind == "MESSAGE_CREATE"
                             && channel == id
                             && !self.resolve_starter(
-                                &mut subscriptions,
+                                subscriptions,
                                 guild,
                                 channel,
                                 Account::bot_get,
@@ -504,7 +529,7 @@ impl Runtime {
                             continue;
                         }
                         for i in crate::routing::targets(
-                            &subscriptions,
+                            subscriptions,
                             guild,
                             channel,
                             id,
@@ -531,25 +556,6 @@ impl Runtime {
                 Err(TryRecvError::Disconnected) => {
                     self.stream = None;
                     return Err(Error::Invalid);
-                }
-            }
-        }
-        if Instant::now() >= self.next_delivery && self.stream.as_ref().is_some_and(|s| s.ready) {
-            self.next_delivery = Instant::now() + Duration::from_secs(2);
-            let mut sent = std::collections::HashSet::new();
-            for sub in &mut subscriptions {
-                if sub.state != State::Listening {
-                    continue;
-                }
-                if sent.contains(&sub.spec.conversation) {
-                    continue;
-                }
-                let before = sub.last_delivery;
-                if let Err(e) = self.flush(sub) {
-                    self.suspend(sub, e)?;
-                }
-                if before != sub.last_delivery {
-                    sent.insert(sub.spec.conversation.clone());
                 }
             }
         }
@@ -748,6 +754,69 @@ mod tests {
         drop(file);
         assert!(!holds_lock(dir.path(), id));
     }
+    #[test]
+    fn resumed_stream_retains_thread_routes_and_both_sides_of_replay() {
+        let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec = serde_json::from_value(
+            json!({"guild":"1","channel":"2","conversation":"reader:feed",
+            "config":{"version":1,"delivery":{"mode":"on_demand"}}}),
+        )
+        .unwrap();
+        let parent = Accessible {
+            id: spec.channel,
+            name: "News".into(),
+            kind: 0,
+            history: true,
+        };
+        let guild = spec.guild;
+        runtime
+            .permissions
+            .insert(guild, (Instant::now(), vec![parent.clone()]));
+        let saved = runtime.grant(spec).unwrap();
+        let mut live = [runtime
+            .catalog
+            .control(&saved.id, 1, Control::Start, "synthetic")
+            .unwrap()];
+        let (tx, gateway) = Gateway::synthetic();
+        runtime.stream = Some(Stream {
+            gateway,
+            _guard: tempfile::tempfile().unwrap(),
+            ready: true,
+        });
+        let message = |id: &str| Event::Dispatch {
+            kind: "MESSAGE_CREATE".into(),
+            data: json!({
+                "id":id,"channel_id":"3","guild_id":"1","author":{"id":"9"},"content":id,
+                "timestamp":"2026-01-01T00:00:00Z","attachments":[],"mentions":[],"embeds":[]
+            }),
+        };
+        tx.send(Event::Dispatch {
+            kind: "THREAD_CREATE".into(),
+            data: json!({
+                "id":"3","parent_id":"2","guild_id":"1","name":"Updates","type":11
+            }),
+        })
+        .unwrap();
+        tx.send(Event::Reconnecting).unwrap();
+        tx.send(message("4")).unwrap();
+        runtime.drain_gateway(&mut live).unwrap();
+        assert!(!runtime.stream.as_ref().unwrap().ready);
+        tx.send(Event::Resumed).unwrap();
+        runtime.drain_gateway(&mut live).unwrap();
+        assert!(runtime.stream.as_ref().unwrap().ready);
+        assert!(runtime.permissions.is_empty());
+        runtime
+            .permissions
+            .insert(guild, (Instant::now(), vec![parent]));
+        tx.send(message("5")).unwrap();
+        runtime.drain_gateway(&mut live).unwrap();
+        let page = runtime.catalog.read(&live[0]).unwrap();
+        let events = page["batch"]["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["message"]["id"], "4");
+        assert_eq!(events[1]["message"]["id"], "5");
+    }
+
     #[test]
     fn a_forum_starter_can_precede_thread_creation() {
         let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
