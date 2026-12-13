@@ -511,9 +511,10 @@ impl Catalog {
             self.store
                 .acknowledge(&sub.at(key.channel_id), *key, *revision)?;
         }
-        self.store
-            .db
-            .execute("DELETE FROM read_pages WHERE id=?1", [&sub.id])?;
+        self.store.db.execute(
+            "DELETE FROM read_pages WHERE id=?1 AND receipt=?2",
+            params![sub.id, serde_json::to_vec(receipt)?],
+        )?;
         Ok(())
     }
 }
@@ -537,6 +538,8 @@ mod tests {
         "author":{"type":"user","id":"9"},"content":"first","created_at":"2026-01-01T00:00:00Z","mentions":[],"embeds":[],"attachments":[]}}})).unwrap();
         let mut other = input.clone();
         other.key.message_id = "5".to_string().try_into().unwrap();
+        let mut third = other.clone();
+        third.key.message_id = "6".to_string().try_into().unwrap();
         let binding = sub.binding();
         catalog
             .store
@@ -560,6 +563,13 @@ mod tests {
         let next = catalog.read(&sub).unwrap();
         assert_ne!(page["receipt"], next["receipt"]);
         assert_eq!(next["batch"]["events"][0]["message"]["id"], "5");
+        let old: Receipt = serde_json::from_value(page["receipt"].clone()).unwrap();
+        catalog.acknowledge(&sub, &old).unwrap();
+        catalog
+            .store
+            .ingest([(&binding, &sub.spec.config, third)])
+            .unwrap();
+        assert_eq!(catalog.read(&sub).unwrap()["receipt"], next["receipt"]);
     }
     #[test]
     fn full_inbox_stays_frozen_until_a_versioned_local_decision() {
