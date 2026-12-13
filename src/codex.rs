@@ -230,11 +230,13 @@ impl Receiver for Codex {
             _ => return Err(Failure::Rejected),
         };
         let response = self.call(method, params, Some(id))?;
-        response["turn"]["id"]
+        let turn = response["turn"]["id"]
             .as_str()
             .or_else(|| response["turnId"].as_str())
             .map(str::to_owned)
-            .ok_or(Failure::Uncertain)
+            .ok_or(Failure::Uncertain)?;
+        self.turn = Some(turn.clone());
+        Ok(turn)
     }
 }
 

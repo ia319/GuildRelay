@@ -21,6 +21,7 @@ pub struct Batch {
     pub receipt: Receipt,
     pub payload: Value,
     pub action: Action,
+    budget: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -68,11 +69,53 @@ pub fn render(entry: &Entry) -> Option<Value> {
 
 impl Batch {
     pub fn send(&self, receiver: &mut impl Receiver, task: &str) -> Result<String, Failure> {
-        receiver.submit(
-            &format!("{GUIDANCE}\n{task}\n{}", self.payload),
-            &self.receipt.id,
-            self.action,
-        )
+        let prefix = format!("{GUIDANCE}\n{task}\n");
+        let input = self.payload.to_string();
+        if input.len() + prefix.len() <= self.budget {
+            return receiver.submit(&format!("{prefix}{input}"), &self.receipt.id, self.action);
+        }
+        // Split only a single oversized JSON event. Each fragment remains valid JSON,
+        // including when the original text contains quotes, newlines or non-ASCII data.
+        let mut frame = json!({"source":"discord","type":"fragment","delivery_id":self.receipt.id,
+            "key":self.receipt.revisions[0].0,"revision":self.receipt.revisions[0].1,
+            "part":u32::MAX,"parts":u32::MAX,"json":""});
+        let overhead = frame.to_string().len() + prefix.len();
+        let room = self.budget.checked_sub(overhead).ok_or(Failure::TooLarge)?;
+        let mut parts = Vec::new();
+        let (mut start, mut used) = (0, 0);
+        for (i, c) in input.char_indices() {
+            let size = if matches!(c, '"' | '\\') {
+                2
+            } else {
+                c.len_utf8()
+            };
+            if size > room {
+                return Err(Failure::TooLarge);
+            }
+            if used + size > room {
+                parts.push(&input[start..i]);
+                start = i;
+                used = 0;
+            }
+            used += size;
+        }
+        parts.push(&input[start..]);
+        frame["parts"] = json!(parts.len());
+        let mut turn = String::new();
+        for (index, text) in parts.into_iter().enumerate() {
+            frame["part"] = json!(index + 1);
+            frame["json"] = json!(text);
+            let action = if index == 0 {
+                self.action
+            } else {
+                Action::Steer
+            };
+            let id = format!("{}-{}", self.receipt.id, index + 1);
+            turn = receiver
+                .submit(&format!("{prefix}{frame}"), &id, action)
+                .map_err(|e| if index == 0 { e } else { Failure::Uncertain })?;
+        }
+        Ok(turn)
     }
 }
 
@@ -127,7 +170,8 @@ pub fn prepare(
         bytes += event.to_string().len() + usize::from(!revisions.is_empty());
         if bytes > budget {
             if revisions.is_empty() {
-                return Err(Failure::TooLarge);
+                payload["events"] = json!([event]);
+                revisions.push((entry.key(), p.revision));
             }
             full = true;
             break;
@@ -152,6 +196,7 @@ pub fn prepare(
         receipt: Receipt { id, revisions },
         payload,
         action,
+        budget,
     }))
 }
 
@@ -165,7 +210,7 @@ pub(crate) fn receipt_id(subscription: &str, revisions: &[(MessageKey, u64)]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Observation;
+    use crate::message::{Change, Observation};
     use chrono::Duration;
 
     fn item(config: &Config) -> (Entry, Observation) {
@@ -178,6 +223,48 @@ mod tests {
         let mut entry = Entry::new(input.key);
         entry.observe(config, input.clone());
         (entry, input)
+    }
+
+    #[test]
+    fn fragments_obey_the_bound_and_round_trip_escaped_unicode() {
+        struct Probe(Vec<Value>);
+        impl Receiver for Probe {
+            fn submit(&mut self, text: &str, _: &str, action: Action) -> Result<String, Failure> {
+                assert!(text.len() <= 720);
+                assert_eq!(
+                    action,
+                    if self.0.is_empty() {
+                        Action::Batch
+                    } else {
+                        Action::Steer
+                    }
+                );
+                self.0
+                    .push(serde_json::from_str(text.lines().last().unwrap()).unwrap());
+                Ok("t".into())
+            }
+        }
+        let config = Config::parse("version=1\n[delivery]\nmax_input_tokens=720").unwrap();
+        let (_, mut input) = item(&config);
+        let Change::Create(m) = &mut input.change else {
+            panic!()
+        };
+        m.content = "📦\\\"\n".repeat(400);
+        let mut entry = Entry::new(input.key);
+        let time = input.received_at;
+        entry.observe(&config, input);
+        let batch = prepare("s", &[entry], &config, HostState::Idle, time, "", false)
+            .unwrap()
+            .unwrap();
+        let mut probe = Probe(vec![]);
+        batch.send(&mut probe, "").unwrap();
+        assert!(probe.0.len() > 1);
+        let text: String = probe
+            .0
+            .iter()
+            .map(|p| p["json"].as_str().unwrap())
+            .collect();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), batch.payload);
     }
 
     #[test]
