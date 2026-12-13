@@ -132,6 +132,7 @@ def embedded(page):
     page.set_content("<iframe style='width:100%;height:650px;border:0'></iframe>")
     page.evaluate("""() => {
       window.commands = [];
+      window.state = {status:"ok",bot:"Sample",subscriptions:[],connection:"configured"};
       window.addEventListener("message", e => {
         const {id, method, params} = e.data;
         if (!id) return;
@@ -140,9 +141,11 @@ def embedded(page):
           result = {protocolVersion:params.protocolVersion, hostContext:{theme:"dark"}};
         } else if (method === "tools/call") {
           commands.push(params.arguments.op);
-          result = {structuredContent: params.arguments.op === "status"
-            ? {status:"ok",bot:"Sample",subscriptions:[],connection:"configured"}
-            : {status:"ok",window:"opening"}};
+          if (params.arguments.op === "stop") {
+            state.subscriptions[0].subscription.state = "stopped";
+            state.subscriptions[0].subscription.version++;
+          }
+          result = {structuredContent: params.arguments.op === "status" ? state : {status:"ok",window:"opening"}};
         }
         e.source.postMessage({jsonrpc:"2.0",id,result},"*");
       });
@@ -157,6 +160,52 @@ def embedded(page):
     frame.wait_for_selector("text=Continue in the local window.")
     assert page.evaluate("commands") == ["status", "open_local"]
     fits(frame)
+    page.evaluate("""() => {
+      state.subscriptions = [{owned_here:true,pending:0,subscription:{
+        owner:"test",id:"a",version:12,state:"listening",source_name:"customer-feedback",
+        spec:{guild:"2",channel:"3",conversation:"analysis",config:{delivery:{mode:"batch",interval_seconds:60}}}
+      }}];
+    }""")
+    frame.evaluate("refresh()")
+    assert "Every 60s" in frame.inner_text("#list")
+    assert "Owned by this agent" in frame.inner_text("#list")
+    assert not frame.get_by_role("button", name="Stop all").count()
+    fits(frame)
+    page.evaluate("state.subscriptions[0].subscription.spec.config.delivery.interval_seconds=600")
+    frame.evaluate("refresh()")
+    assert "Every 600s" in frame.inner_text("#list")
+    frame.get_by_role("button", name="Stop", exact=True).click()
+    frame.get_by_role("button", name="Start", exact=True).wait_for()
+    assert not frame.get_by_role("button", name="Edit subscription").count()
+    page.evaluate("""() => {
+      Object.assign(state.subscriptions[0].subscription,{state:"blocked",reason:"delivery_not_confirmed"});
+      state.subscriptions[0].subscription.in_flight = {id:"uncertain"};
+    }""")
+    frame.evaluate("refresh()")
+    assert "delivery not confirmed" in frame.inner_text("#list")
+    assert not frame.get_by_role("button", name="Start", exact=True).count()
+    fits(frame)
+    page.evaluate("window.state={status:'needs_user_action',reason:'missing_host_identity'}")
+    frame.evaluate("refresh()")
+    assert frame.inner_text("#setupTitle") == "Select a conversation"
+    assert frame.locator("input[type=password]").count() == 0
+    fits(frame)
+
+
+def failed_handshake(page):
+    page.set_content("<iframe></iframe>")
+    page.evaluate("""() => {
+      window.calls = [];
+      window.addEventListener("message", e => {
+        calls.push(e.data.method);
+        e.source.postMessage({jsonrpc:"2.0",id:e.data.id,result:{protocolVersion:"unknown"}},"*");
+      });
+    }""")
+    frame = page.frames[1]
+    frame.set_content(document("mcp-apps"))
+    frame.wait_for_selector("#notice")
+    assert "guild-relay panel" in frame.inner_text("#notice")
+    assert page.evaluate("calls") == ["ui/initialize"]
 
 
 def credentials(page):
@@ -174,7 +223,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("GUILD_RELAY_TEST_BROWSER"))
         for width, theme in [(320, "dark"), (940, "light")]:
-            for scenario in (local, credentials, embedded):
+            for scenario in (local, credentials, embedded, failed_handshake):
                 page = browser.new_page(viewport={"width": width, "height": 720}, color_scheme=theme)
                 page.set_default_timeout(4000)
                 page.on("pageerror", lambda error: errors.append(str(error)))
