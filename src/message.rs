@@ -190,6 +190,13 @@ pub struct MessageState {
 }
 
 impl MessageState {
+    /// Retain ordering information for a filtered message, but no text or attachments.
+    pub(crate) fn discard_content(&mut self) {
+        if matches!(self.current, Current::Live(_)) {
+            self.current = Current::Unknown;
+        }
+    }
+
     pub fn message(&self) -> Option<&Message> {
         match &self.current {
             Current::Live(message) => Some(message),
