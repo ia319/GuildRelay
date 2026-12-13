@@ -75,6 +75,14 @@ fn credential(name: &str) -> Result<keyring_core::Entry> {
     .map_err(|_| Error::Credential)
 }
 
+// Windows Credential Manager has no compare-and-delete operation. Serialize
+// GuildRelay writers across processes so repair cannot race a stale removal.
+pub(crate) fn credential_guard() -> Result<std::fs::File> {
+    let file = crate::relay::lock("credential.lock").map_err(|_| Error::Credential)?;
+    file.lock().map_err(|_| Error::Credential)?;
+    Ok(file)
+}
+
 #[cfg(windows)]
 pub(crate) fn database_key() -> Result<Zeroizing<[u8; 32]>> {
     let entry = credential("inbox-key")?;
@@ -363,6 +371,7 @@ impl Account {
 
     #[cfg(windows)]
     pub fn save(&self) -> Result<()> {
+        let _guard = credential_guard()?;
         let entry = credential("discord")?;
         match Self::saved() {
             Ok(old) if old.user != self.user || old.bot != self.bot => return Err(Error::Identity),

@@ -106,6 +106,7 @@ impl Runtime {
                 }
             }
         }
+        let _guard = access::credential_guard()?;
         if !matches!(Account::saved(), Err(access::Error::InvalidCredential)) {
             return Err(Error::Conflict);
         }
@@ -754,6 +755,21 @@ mod tests {
         drop(file);
         assert!(!holds_lock(dir.path(), id));
     }
+    #[test]
+    fn stopping_discards_queued_gateway_events() {
+        let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
+        let (tx, gateway) = Gateway::synthetic();
+        runtime.stream = Some(Stream {
+            gateway,
+            _guard: tempfile::tempfile().unwrap(),
+            ready: true,
+        });
+        tx.send(Event::Gap).unwrap();
+        runtime.stop();
+        assert!(runtime.stream.is_none());
+        assert!(tx.send(Event::Ready).is_err());
+    }
+
     #[test]
     fn resumed_stream_retains_thread_routes_and_both_sides_of_replay() {
         let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();

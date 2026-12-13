@@ -116,6 +116,10 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
             return Err(Error::Conflict);
         }
         if !current.temporary {
+            let _guard = crate::access::credential_guard()?;
+            if !current.current_credentials()? {
+                return Err(Error::Conflict);
+            }
             Account::forget()?;
         }
         *runtime = None;
