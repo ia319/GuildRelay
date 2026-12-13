@@ -92,6 +92,8 @@ pub enum State {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subscription {
     pub id: String,
+    #[serde(default)]
+    pub source_name: Option<String>,
     pub version: i64,
     pub spec: Spec,
     pub account: Id,
@@ -247,6 +249,10 @@ impl Catalog {
 
     /// The caller must obtain local approval and validate the authorized source first.
     pub fn grant(&self, spec: Spec) -> Result<Subscription> {
+        self.create(spec, None)
+    }
+
+    pub(crate) fn create(&self, spec: Spec, source_name: Option<String>) -> Result<Subscription> {
         spec.validate()?;
         let routing = serde_json::to_string(&(
             self.user,
@@ -262,6 +268,7 @@ impl Catalog {
         );
         let sub = Subscription {
             id,
+            source_name,
             version: 1,
             spec,
             account: self.user,

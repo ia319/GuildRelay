@@ -148,6 +148,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let proxy = events.create_proxy();
     let page = include_str!("../ui/index.html")
         .replace("/* bridge */", include_str!("../ui/bridges/webview.js"))
+        .replace("/* editor */", include_str!("../ui/editor.js"))
         .replace("/* app */", include_str!("../ui/app.js"));
     let mut context = WebContext::new(Some(relay::directory()?.join("webview")));
     let view = isolated(&mut context, &page)

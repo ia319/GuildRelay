@@ -118,6 +118,13 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .credentials main { padding: 24px; justify-content: center }
 .credentials form { gap: 12px }
 .credentials button { margin-top: 4px; padding-block: 11px }
+@media (min-width: 550px) {
+  .pickers { grid-template-columns: 1fr 1fr }
+  .pickers > :first-child { grid-column: 1 / -1 }
+  .subscription { grid-template-columns: 1fr 1fr; align-items: end }
+  .subscription > :not(label) { grid-column: 1 / -1 }
+  .subscription > label:has(+ label[hidden]) { grid-column: 1 / -1 }
+}
 @media (max-width: 720px) {
   #list:has(article) { grid-template-columns: minmax(0, 1fr); gap: 16px }
 }

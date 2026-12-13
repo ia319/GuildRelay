@@ -14,6 +14,7 @@ def document(bridge):
     return (asset("index.html")
             .replace("/* styles */", asset("styles.css"))
             .replace("/* bridge */", asset(f"bridges/{bridge}.js"))
+            .replace("/* editor */", asset("editor.js"))
             .replace("/* app */", asset("app.js")))
 
 
@@ -29,7 +30,14 @@ def local(page):
       window.ipc = { postMessage(raw) {
         const {id,input} = JSON.parse(raw);
         calls.push(input);
-        const reply = input.op === 'status' ? response : {status:'cancelled'};
+        const reply = {
+          status:response, guilds:{guilds:[['1','Workshop']]},
+          channels:{channels:[{id:'2',name:'news'}],threads:[{parent_id:'2',id:'3',name:'Updates'}]},
+          targets:{targets:[{id:'thread',name:'Research'}]},
+          source:{guild:'1',channel:'2',message:'6'},
+          preview:{spec:input.spec,source:{name:'news'}},
+          apply:{subscription:{id:'binding',version:1}}
+        }[input.op] || {status:'cancelled'};
         queueMicrotask(() => bridge.receive(id,reply));
       }};
     }""")
@@ -55,6 +63,31 @@ def local(page):
     assert not page.locator("#privacy").is_visible()
     assert page.locator("img").count() == 0
     fits(page)
+    page.click("text=New subscription")
+    page.get_by_label("Or choose a server").select_option("1")
+    page.get_by_label("Channel or public thread").select_option("3")
+    page.click("text=Find open Codex conversations")
+    page.get_by_label("Destination").select_option("thread")
+    page.click("text=Filters and threads")
+    page.get_by_label("Exclude keywords").fill("draft\nprivate")
+    fits(page)
+    page.click("text=Preview")
+    page.wait_for_selector("text=Approve subscription")
+    assert not page.evaluate("calls.some(v=>v.op==='apply')")
+    fits(page)
+    page.click("text=Save stopped")
+    spec = page.evaluate("calls.find(v=>v.op==='apply').spec")
+    assert spec["channel"] == "3" and spec["conversation"] == "thread"
+    assert spec["config"]["filter"]["exclude_keywords"] == ["draft", "private"]
+    assert not page.evaluate("calls.some(v=>v.op==='start')")
+    page.click("text=New subscription")
+    page.get_by_label("Discord link").fill("https://discord.com/channels/1/2/6")
+    page.get_by_label("Or enter an ID").fill("reader:sample")
+    page.click("text=Preview")
+    page.click("text=Save and start")
+    spec = page.evaluate("calls.filter(v=>v.op==='apply').at(-1).spec")
+    assert spec["selection"]["message"] == "6" and spec["config"]["delivery"]["mode"] == "on_demand"
+    assert page.evaluate("calls.find(v=>v.op==='start')") == {"op":"start", "id":"binding", "version":1}
     page.evaluate("""() => {
       response = {...response, subscriptions:[{pending:12,capacity_warning:true,owned_here:true,
         subscription:{id:"a",version:8,owner:"this",state:"listening",

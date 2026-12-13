@@ -135,8 +135,26 @@ impl Runtime {
     }
 
     pub fn grant(&mut self, spec: Spec) -> Result<Subscription> {
+        self.apply(spec, None)
+    }
+
+    /// A local edit keeps the grant's routing key. Approved changes discard
+    /// retained data so pending bodies cannot bypass a narrower filter.
+    pub(crate) fn apply(&mut self, spec: Spec, edit: Option<Subscription>) -> Result<Subscription> {
         spec.validate()?;
+        if let Some(old) = &edit
+            && (old.state != State::Stopped
+                || old.spec.conversation != spec.conversation
+                || old.spec.guild != spec.guild
+                || old.spec.channel != spec.channel
+                || old.spec.selection.message != spec.selection.message)
+        {
+            return Err(Error::Conflict);
+        }
         let source = self.allowed(spec.guild, spec.channel)?;
+        if spec.selection.allow_history && !source.history {
+            return Err(Error::Denied);
+        }
         if !matches!(source.kind, 0 | 5 | 10 | 11 | 15 | 16) {
             return Err(Error::Invalid);
         }
@@ -159,7 +177,18 @@ impl Runtime {
         } else {
             None
         };
-        let sub = self.catalog.grant(spec)?;
+        let sub = if let Some(mut old) = edit {
+            old.spec = spec;
+            old.source_name = Some(source.name);
+            self.catalog.discard(&old, false)?;
+            let current = self.catalog.get(&old.id)?;
+            if current.version != old.version + 1 {
+                return Err(Error::Conflict);
+            }
+            current
+        } else {
+            self.catalog.create(spec, Some(source.name))?
+        };
         if let Some(message) = baseline {
             let events = sub
                 .source()
@@ -171,9 +200,10 @@ impl Runtime {
                 )
                 .map_err(|_| Error::Invalid)?;
             let binding = sub.binding();
-            self.catalog
-                .store
-                .ingest(events.into_iter().map(|e| (&binding, &sub.spec.config, e)))?;
+            self.catalog.store.ingest_guarded(
+                events.into_iter().map(|e| (&binding, &sub.spec.config, e)),
+                Some((&sub.id, sub.version)),
+            )?;
         }
         Ok(sub)
     }
@@ -602,6 +632,42 @@ mod tests {
         drop(file);
         assert!(!holds_lock(dir.path(), id));
     }
+    #[test]
+    fn edits_cannot_redirect_or_overwrite_live_grants() {
+        let mut r = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec = serde_json::from_value(
+            json!({"guild":"7","channel":"8","conversation":"a","config":{"version":1}}),
+        )
+        .unwrap();
+        r.permissions.insert(
+            spec.guild,
+            (
+                Instant::now(),
+                vec![Accessible {
+                    id: spec.channel,
+                    name: "News".into(),
+                    kind: 5,
+                    history: false,
+                }],
+            ),
+        );
+        let original = r.grant(spec.clone()).unwrap();
+        let mut changed = spec.clone();
+        changed.conversation = "b".into();
+        assert!(r.apply(changed, Some(original.clone())).is_err());
+        let mut updated = spec.clone();
+        updated.config.filter.exclude_keywords.push("draft".into());
+        let saved = r.apply(updated, Some(original.clone())).unwrap();
+        assert_eq!(saved.source_name.as_deref(), Some("News"));
+        assert_eq!(saved.version, 2);
+        assert!(r.apply(spec.clone(), Some(original)).is_err());
+        let live = r
+            .catalog
+            .control(&saved.id, 2, Control::Start, "synthetic")
+            .unwrap();
+        assert!(r.apply(spec, Some(live)).is_err());
+    }
+
     #[test]
     fn ingest_is_scoped_to_the_current_binding_version() {
         let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();

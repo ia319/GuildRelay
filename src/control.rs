@@ -48,6 +48,7 @@ pub struct Request {
     pub id: Option<String>,
     pub version: Option<i64>,
     pub guild: Option<crate::message::Id>,
+    pub link: Option<String>,
     pub spec: Option<Spec>,
     pub receipt: Option<crate::delivery::Receipt>,
     pub query: Option<crate::history::Query>,
@@ -101,8 +102,29 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
         "status" | "list" => return runtime.status(scope),
         "guilds" if local => return Ok(json!({"guilds":runtime.account.guilds()?})),
         "channels" if local => {
+            let guild = request.guild.ok_or(Error::Invalid)?;
+            let channels = runtime.account.channels(guild)?;
+            let threads = runtime
+                .account
+                .bot_get(&format!("guilds/{guild}/threads/active"));
+            let topics = threads.as_ref().ok().and_then(|v| v["threads"].as_array());
+            let visible: Vec<_> = topics
+                .into_iter()
+                .flatten()
+                .filter_map(|v| serde_json::from_value::<crate::routing::Topic>(v.clone()).ok())
+                .filter(|t| {
+                    t.public()
+                        && t.guild_id == guild
+                        && channels.iter().any(|c| c.id == t.parent_id)
+                })
+                .collect();
+            return Ok(json!({"channels":channels,"threads":visible,"partial":topics.is_none()}));
+        }
+        "source" if local => {
+            let (guild, channel, message) =
+                crate::history::discord_link(request.link.as_deref().ok_or(Error::Invalid)?)?;
             return Ok(
-                json!({"channels":runtime.account.channels(request.guild.ok_or(Error::Invalid)?)?}),
+                json!({"guild":guild,"channel":channel,"message":message,"source":runtime.allowed(guild,channel)?}),
             );
         }
         "stop_all" if local => {
@@ -118,12 +140,30 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
                 return Err(Error::Denied);
             }
             if request.op == "preview" {
+                if local {
+                    let source = runtime.allowed(spec.guild, spec.channel)?;
+                    if (spec.selection.allow_history || spec.selection.message.is_some())
+                        && !source.history
+                    {
+                        return Err(Error::Denied);
+                    }
+                    return Ok(json!({"status":"preview","spec":spec,"source":source}));
+                }
                 return Ok(json!({"status":"preview","spec":spec}));
             }
             if !local {
                 return Ok(handoff("grant_required", "open_local_panel"));
             }
-            return Ok(json!({"subscription":runtime.grant(spec)?}));
+            let edit = if let Some(id) = request.id {
+                let existing = runtime.catalog.get(&id)?;
+                if request.version != Some(existing.version) {
+                    return Err(Error::Conflict);
+                }
+                Some(existing)
+            } else {
+                None
+            };
+            return Ok(json!({"subscription":runtime.apply(spec,edit)?}));
         }
         _ => {}
     }

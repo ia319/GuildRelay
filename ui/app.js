@@ -145,6 +145,7 @@ function detail({ subscription: sub, pending, owned_here }) {
   if (pending && sub.reason) {
     panel.append(button("Verify retained messages", () => change("recover", sub)));
   }
+  if (sub.state === "stopped") panel.append(button("Edit subscription", () => edit(sub)));
   panel.append(node("small", "Local retention · Up to 24 hours. The destination may keep its own copy."),
     button("Clear local data", () => confirmChange("Clear local data",
       "Discard retained messages and pending work for this subscription?", () => change("clear", sub))),
@@ -158,6 +159,7 @@ function render(rows) {
   const list = el("list");
   const controls = el("controls");
   controls.replaceChildren();
+  if (bridge.local) controls.append(button("New subscription", () => edit(), "primary"));
   list.replaceChildren();
   if (!rows.length) {
     list.append(node("p", "No subscriptions yet.", "surface empty"));
@@ -178,7 +180,7 @@ function render(rows) {
     const spec = sub.spec;
     const article = node("article", null, row === current ? "surface chosen" : "surface");
     const top = node("div", null, "bar");
-    const label = button("#" + spec.channel, () => {
+    const label = button("#" + (sub.source_name || spec.channel), () => {
       selected = sub.id;
       render(rows);
       if (matchMedia("(max-width: 720px)").matches) el("list").lastChild.scrollIntoView();

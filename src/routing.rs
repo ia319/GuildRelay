@@ -175,6 +175,7 @@ mod tests {
             config: crate::config::Config::parse("version=1").unwrap(),
         };
         Subscription {
+            source_name: None,
             id: channel.to_string(),
             version: 1,
             spec,

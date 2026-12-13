@@ -1,0 +1,206 @@
+"use strict";
+
+function field(parent, text, value, choices) {
+  const label = node("label", text);
+  const input = node(choices ? "select" : typeof value === "string" ? "textarea" : "input");
+  if (choices) {
+    for (const [key, name] of Object.entries(choices)) input.add(new Option(name, key));
+    input.value = value;
+  } else if (typeof value === "boolean") {
+    input.type = "checkbox";
+    input.checked = value;
+  } else if (typeof value === "number") {
+    Object.assign(input, { type: "number", min: 1, max: 4294967295, required: true, value });
+  } else {
+    input.value = value || "";
+    if (input.tagName === "TEXTAREA") input.rows = 2;
+  }
+  label.append(input);
+  parent.append(label);
+  return input;
+}
+
+function group(parent, title) {
+  const box = node("details", null, "stack");
+  box.append(node("summary", title));
+  parent.append(box);
+  return box;
+}
+
+function edit(sub, draft) {
+  const original = sub?.spec || draft || {};
+  const config = original.config || {};
+  const selection = original.selection || {};
+  const delivery = config.delivery || {};
+  const form = node("form", null, "subscription");
+  const title = sub ? "Edit subscription" : "New subscription";
+  const source = node("div", null, "stack pickers");
+  const target = node("div", null, "stack");
+  form.append(source, target);
+  let guild, channel, link, destination, manual;
+  if (sub) {
+    source.append(node("h3", "#" + (sub.source_name || original.channel) + " → " + original.conversation),
+      node("small", "Create another subscription to change the source or destination."));
+  } else {
+    link = field(source, "Discord link", null);
+    link.placeholder = "Paste a channel, thread or message link";
+    if (original.guild && original.channel) {
+      link.value = "https://discord.com/channels/" + original.guild + "/" + original.channel
+        + (selection.message ? "/" + selection.message : "");
+    }
+    guild = field(source, "Or choose a server", "", { "": "Select server" });
+    channel = field(source, "Channel or public thread", "", { "": "Select channel" });
+    channel.disabled = true;
+    link.oninput = () => {
+      guild.disabled = Boolean(link.value.trim());
+      channel.disabled = guild.disabled || !guild.value;
+    };
+    link.oninput();
+    guild.onchange = async () => {
+      const id = guild.value;
+      channel.replaceChildren(new Option("Select channel", ""));
+      channel.disabled = true;
+      if (!id) return;
+      try {
+        const result = await request("channels", { guild: id });
+        if (!form.isConnected || id !== guild.value) return;
+        for (const item of result.channels) {
+          channel.add(new Option("#" + item.name, item.id));
+          for (const thread of result.threads || []) {
+            if (thread.parent_id === item.id) channel.add(new Option("#" + item.name + " / " + thread.name, thread.id));
+          }
+        }
+        if (result.partial) notice("Active threads unavailable. Paste a public thread link instead.");
+        channel.disabled = Boolean(link.value.trim());
+      } catch (error) {
+        if (form.isConnected && id === guild.value) notice(error.message);
+      }
+    };
+    destination = field(target, "Destination", "", { "": "Choose a conversation" });
+    const load = button("Find open Codex conversations", async () => {
+      const result = await request("targets");
+      destination.replaceChildren(new Option("Choose a conversation", ""));
+      for (const item of result.targets) {
+        destination.add(new Option((item.name || item.cwd || "Conversation") + " · " + item.id, item.id));
+      }
+      if (!result.targets.length) notice("No open conversations found. Open a restricted analysis conversation first.");
+    }, "link");
+    target.append(load);
+    manual = field(target, "Or enter an ID or reader alias", null);
+    manual.placeholder = "Conversation ID or reader:alias";
+    manual.value = original.conversation || "";
+    destination.onchange = () => { if (destination.value) manual.value = ""; syncMode(); };
+    manual.oninput = () => { destination.value = ""; syncMode(); };
+  }
+  const mode = field(form, "Delivery", delivery.mode || "batch", modes);
+  const seconds = field(form, "Batch interval in seconds", delivery.interval_seconds || 30);
+  const hint = node("small");
+  form.append(hint);
+  const conversation = () => sub ? original.conversation : destination.value || manual.value.trim();
+  function syncMode() {
+    mode.disabled = conversation().startsWith("reader:");
+    if (mode.disabled) mode.value = "on_demand";
+    seconds.parentNode.hidden = mode.value !== "batch";
+    hint.textContent = mode.value === "on_demand" ? "No automatic delivery to this conversation." :
+      "Automatic delivery requires a restricted, read-only Codex conversation. Edits and deletions take priority.";
+  }
+  mode.onchange = syncMode;
+  syncMode();
+
+  const filters = group(form, "Filters and threads");
+  const threads = field(filters, "Include public threads", config.scope?.include_public_threads ?? true);
+  const ignore = field(filters, "Ignore this bot’s messages", config.scope?.ignore_self ?? true);
+  filters.append(node("small", "Leave blank to accept all. Enter one value per line. Exclusions win."));
+  const values = {};
+  for (const [key, label] of Object.entries({
+    include_keywords: "Include keywords", exclude_keywords: "Exclude keywords",
+    include_author_ids: "Include author IDs", exclude_author_ids: "Exclude author IDs",
+    include_sources: "Include sources (user, bot, webhook)", exclude_sources: "Exclude sources",
+    include_attachment_types: "Attachment types"
+  })) values[key] = field(filters, label, (config.filter?.[key] || []).join("\n"));
+
+  const sources = group(form, "Message and post selection");
+  const posts = field(sources, "Posts", selection.posts || "all", { all: "All", first: "First message only", replies: "Replies only" });
+  const replies = field(sources, "Only replies to message ID", null);
+  replies.value = selection.replies_to || "";
+  const owner = field(sources, "Post owner ID", null);
+  owner.value = selection.post_owner || "";
+  const announcement = field(sources, "Announcement source channel ID", null);
+  announcement.value = selection.announcement_source || "";
+  const tags = field(sources, "Forum tag IDs, one per line", (selection.tags || []).join("\n"));
+  const embeds = field(sources, "Embed fields, one per line", (selection.embed_fields || []).join("\n"));
+  const advanced = group(form, "Delivery rules and access");
+  const task = field(advanced, "Instructions for the agent", original.task || "");
+  const busy = field(advanced, "While busy", delivery.busy_policy || "merge",
+    { merge: "Merge", queue: "Queue", steer: "Steer" });
+  const count = field(advanced, "Messages per batch", delivery.max_messages_per_batch || 100);
+  const budget = field(advanced, "Input token budget", delivery.max_input_tokens || 8000);
+  const capacity = field(advanced, "Backlog limit", delivery.max_pending_messages || 5000);
+  const overflow = field(advanced, "At capacity", delivery.overflow || "preserve",
+    { preserve: "Preserve", pause: "Pause", latest: "Keep latest" });
+  const history = field(advanced, "Allow history reads", selection.allow_history || false);
+  const attachments = field(advanced, "Attachments", config.attachments?.mode || "on_demand",
+    { on_demand: "On request", metadata_only: "Metadata only" });
+  const rules = field(advanced, "Ordered rules (JSON array)", JSON.stringify(config.rules || [], null, 2));
+  const lines = input => input.value.split("\n").filter(line => line.trim());
+  const preview = button("Preview", async () => {
+    if (!form.reportValidity()) return;
+    const to = conversation();
+    if (!to) throw new Error("Select a conversation or enter a reader alias.");
+    const from = sub ? { guild: original.guild, channel: original.channel, message: selection.message }
+      : link.value.trim() ? await request("source", { link: link.value.trim() })
+      : { guild: guild.value, channel: channel.value };
+    if (!from.guild || !from.channel) throw new Error("Choose a channel or paste a Discord link.");
+    let ordered;
+    try { ordered = JSON.parse(rules.value); }
+    catch { throw new Error("Check the JSON in delivery rules."); }
+    const spec = {
+      guild: from.guild, channel: from.channel, conversation: to, task: task.value,
+      selection: {
+        message: from.message || null, replies_to: replies.value.trim() || null, posts: posts.value,
+        post_owner: owner.value.trim() || null, announcement_source: announcement.value.trim() || null,
+        tags: lines(tags), embed_fields: lines(embeds), allow_history: history.checked
+      },
+      config: {
+        version: 1, filter: Object.fromEntries(Object.entries(values).map(([key, input]) => [key, lines(input)])),
+        delivery: { mode: mode.value, busy_policy: busy.value, interval_seconds: Number(seconds.value),
+          max_messages_per_batch: Number(count.value), max_input_tokens: Number(budget.value),
+          max_pending_messages: Number(capacity.value), overflow: overflow.value },
+        attachments: { mode: attachments.value }, rules: ordered,
+        scope: { include_public_threads: threads.checked, ignore_self: ignore.checked }
+      }
+    };
+    const checked = await request("preview", { spec });
+    if (!form.isConnected) return;
+    const actions = node("div", null, "actions");
+    const save = async start => {
+      for (const control of actions.children) control.disabled = true;
+      let result;
+      try {
+        result = await request("apply", { spec: checked.spec, ...(sub ? reference(sub) : {}) });
+      } finally {
+        for (const control of actions.children) control.disabled = false;
+      }
+      selected = result.subscription.id;
+      sheet.close();
+      try {
+        if (start) await request("start", reference(result.subscription));
+      } finally {
+        await refresh();
+      }
+    };
+    actions.append(button("Back", () => show(title, form)),
+      button("Save stopped", () => save(false)), button("Save and start", () => save(true), "primary"));
+    show("Approve subscription", node("h3", "#" + checked.source.name + " → " + to),
+      node("p", "Share only authorized data. Review the task and access below. Starting here ties monitoring to this window."),
+      node("pre", JSON.stringify(checked.spec, null, 2)), actions);
+    if (sub) actions.before(node("p", "Saving replaces these settings and clears the previous local message cache and pending work.", "blocked"));
+  }, "primary");
+  form.append(preview);
+  form.onsubmit = event => { event.preventDefault(); preview.click(); };
+  show(title, form);
+  if (!sub) request("guilds").then(result => {
+    for (const [id, name] of result.guilds) guild.add(new Option(name, id));
+    if (!result.guilds.length && form.isConnected) notice("No shared servers. Check bot installation and account access.");
+  }).catch(error => { if (form.isConnected) notice(error.message); });
+}
