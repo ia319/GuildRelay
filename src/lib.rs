@@ -1,6 +1,8 @@
 //! Discord message processing and delivery for GuildRelay.
 pub mod access;
+pub mod codex;
 pub mod config;
+pub mod delivery;
 pub mod discord;
 pub mod gateway;
 pub mod inbox;
