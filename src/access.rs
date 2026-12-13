@@ -302,6 +302,19 @@ impl Account {
                 .call(),
         )
     }
+    pub(crate) fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        // Never send bot or subscriber credentials to an attachment host.
+        let mut response = self.http.get(url).call().map_err(|_| Error::Network)?;
+        if response.status().as_u16() != 200 {
+            return Err(Error::Access);
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|_| Error::Invalid)
+    }
     pub(crate) fn user_get(&self, path: &str) -> Result<Value> {
         json_response(
             self.http
