@@ -65,6 +65,11 @@ impl Spec {
     pub fn validate(&self) -> Result<()> {
         self.selection.validate()?;
         self.config.validate()?;
+        if self.conversation.starts_with("reader:")
+            && self.config.delivery.mode != crate::config::Mode::OnDemand
+        {
+            return Err(Error::Invalid);
+        }
         if self.conversation.trim().is_empty()
             || self.task.len() > 4096
             || self.conversation.len() > 200
@@ -192,6 +197,7 @@ impl Catalog {
             id TEXT PRIMARY KEY, user_id TEXT NOT NULL, bot TEXT NOT NULL, version INTEGER NOT NULL,
             routing TEXT UNIQUE NOT NULL, data BLOB NOT NULL
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS read_pages (id TEXT PRIMARY KEY, receipt BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS source_position (id INTEGER PRIMARY KEY CHECK(id=1), n INTEGER NOT NULL) STRICT;
         INSERT OR IGNORE INTO source_position VALUES(1,0);")?;
         Ok(Self { store, user, bot })
@@ -442,12 +448,38 @@ impl Catalog {
             "DELETE FROM inbox WHERE json_extract(binding,'$.subscription')=?1",
             [&sub.id],
         )?;
+        tx.execute("DELETE FROM read_pages WHERE id=?1", [&sub.id])?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn read(&self, sub: &Subscription) -> Result<Value> {
-        let entries = self.pending(sub)?;
+        let mut entries = self.pending(sub)?;
+        let saved: Option<Vec<u8>> = self
+            .store
+            .db
+            .query_row(
+                "SELECT receipt FROM read_pages WHERE id=?1",
+                [&sub.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        // Hold a stable page across new arrivals, but never replay a superseded body.
+        if let Some(data) = saved {
+            let page: Receipt = serde_json::from_slice(&data)?;
+            let revisions: std::collections::HashSet<_> = page.revisions.iter().copied().collect();
+            let selected: Vec<_> = entries
+                .iter()
+                .filter(|e| {
+                    e.pending()
+                        .is_some_and(|p| revisions.contains(&(e.key(), p.revision)))
+                })
+                .cloned()
+                .collect();
+            if selected.len() == revisions.len() && !selected.is_empty() {
+                entries = selected;
+            }
+        }
         Ok(
             match delivery::prepare(
                 &sub.id,
@@ -458,7 +490,13 @@ impl Catalog {
                 "",
                 true,
             )? {
-                Some(batch) => json!({"batch":batch.payload,"receipt":batch.receipt}),
+                Some(batch) => {
+                    self.store.db.execute(
+                        "INSERT OR REPLACE INTO read_pages VALUES (?1,?2)",
+                        params![&sub.id, serde_json::to_vec(&batch.receipt)?],
+                    )?;
+                    json!({"batch":batch.payload,"receipt":batch.receipt})
+                }
                 None => json!({"batch":null}),
             },
         )
@@ -473,6 +511,9 @@ impl Catalog {
             self.store
                 .acknowledge(&sub.at(key.channel_id), *key, *revision)?;
         }
+        self.store
+            .db
+            .execute("DELETE FROM read_pages WHERE id=?1", [&sub.id])?;
         Ok(())
     }
 }
@@ -481,6 +522,45 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::message::Observation;
+    #[test]
+    fn reader_pages_survive_new_arrivals_but_never_restore_a_deleted_body() {
+        let mut catalog = Catalog::in_memory(&Account::synthetic()).unwrap();
+        let mut spec: Spec = serde_json::from_value(
+            json!({"guild":"2","channel":"3","conversation":"reader:local","config":{"version":1}}),
+        )
+        .unwrap();
+        assert!(spec.validate().is_err());
+        spec.config.delivery.mode = crate::config::Mode::OnDemand;
+        let sub = catalog.grant(spec).unwrap();
+        let input:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},"position":1,
+        "received_at":"2026-01-01T00:00:00Z","change":{"type":"message.create","data":{
+        "author":{"type":"user","id":"9"},"content":"first","created_at":"2026-01-01T00:00:00Z","mentions":[],"embeds":[],"attachments":[]}}})).unwrap();
+        let mut other = input.clone();
+        other.key.message_id = "5".to_string().try_into().unwrap();
+        let binding = sub.binding();
+        catalog
+            .store
+            .ingest([(&binding, &sub.spec.config, input.clone())])
+            .unwrap();
+        let page = catalog.read(&sub).unwrap();
+        catalog
+            .store
+            .ingest([(&binding, &sub.spec.config, other)])
+            .unwrap();
+        assert_eq!(catalog.read(&sub).unwrap()["receipt"], page["receipt"]);
+        let remove = Observation {
+            position: 2.try_into().unwrap(),
+            change: crate::message::Change::Delete,
+            ..input
+        };
+        catalog
+            .store
+            .ingest([(&binding, &sub.spec.config, remove)])
+            .unwrap();
+        let next = catalog.read(&sub).unwrap();
+        assert_ne!(page["receipt"], next["receipt"]);
+        assert_eq!(next["batch"]["events"][0]["message"]["id"], "5");
+    }
     #[test]
     fn full_inbox_stays_frozen_until_a_versioned_local_decision() {
         let raw = serde_json::json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},"position":1,

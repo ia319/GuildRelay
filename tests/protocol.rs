@@ -6,6 +6,7 @@ fn send(mode: &str, messages: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_guild-relay"))
         .arg(mode)
         .env_remove("CODEX_THREAD_ID")
+        .env_remove("GUILD_RELAY_READER")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

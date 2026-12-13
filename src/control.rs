@@ -21,6 +21,11 @@ pub enum Caller {
 
 impl Caller {
     pub fn from_host() -> Self {
+        if let Ok(name) = std::env::var("GUILD_RELAY_READER")
+            && !name.trim().is_empty()
+        {
+            return Self::Agent(Some(format!("reader:{name}")));
+        }
         Self::Agent(
             std::env::var("CODEX_THREAD_ID")
                 .ok()
