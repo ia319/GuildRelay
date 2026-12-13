@@ -117,13 +117,18 @@ fn a_second_connection_cannot_consume_a_newer_edit_with_an_old_receipt() {
     };
     second.ingest([(&target, &config, changed)]).unwrap();
     assert!(!first.acknowledge(&target, baseline().key, 1).unwrap());
-    assert_eq!(
-        first.pending(&target, 1).unwrap()[0]
-            .pending()
-            .unwrap()
-            .revision,
-        2
-    );
+    let queued = first.pending(&target, 10).unwrap();
+    assert_eq!(queued.len(), 1);
+    let notice = queued[0].pending().unwrap();
+    assert!(matches!(notice.notice, Notice::Updated { .. }));
+    assert_eq!(notice.revision, 2);
+    assert_eq!(notice.replaces_revision, None);
+    let message = queued[0].message().unwrap();
+    assert_eq!(message.content, "Updated");
+    assert_eq!(message.attachments[0].filename, "log.txt");
+    assert_eq!(message.mentions.len(), 1);
+    assert!(first.acknowledge(&target, baseline().key, 2).unwrap());
+    assert!(second.pending(&target, 1).unwrap().is_empty());
 }
 
 #[test]

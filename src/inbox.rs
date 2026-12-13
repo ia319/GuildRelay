@@ -11,6 +11,8 @@ pub enum Notice {
     #[serde(rename = "message.create")]
     Created,
     #[serde(rename = "message.update")]
+    /// Send the full current [`Entry::message`] even when this is the first delivery.
+    /// A missing `replaces_revision` means the recipient has no confirmed baseline.
     Updated { changed_fields: Vec<Field> },
     #[serde(rename = "message.delete")]
     Deleted,
