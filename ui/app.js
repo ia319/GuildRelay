@@ -164,6 +164,9 @@ function render(rows) {
   const list = el("list");
   const controls = el("controls");
   controls.replaceChildren();
+  if (bridge.local && snapshot?.draft?.request_id) {
+    controls.append(button("Review agent request", () => reviewDraft(snapshot), "primary"));
+  }
   controls.append(bridge.local ? button("New subscription", () => edit(), "primary")
     : button("Open locally", connect, "primary"));
   list.replaceChildren();

@@ -27,9 +27,10 @@ fn main() -> ExitCode {
         println!("{HELP}");
     } else if args == ["--version"] || args == ["-V"] {
         println!("GuildRelay {}", env!("CARGO_PKG_VERSION"));
-    } else if args == ["panel"] {
+    } else if args == ["panel"] || args == ["panel", "--hosted"] && !std::io::stdin().is_terminal()
+    {
         #[cfg(all(windows, feature = "desktop"))]
-        match desktop::run() {
+        match desktop::run(args.len() == 2) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => eprintln!("Could not open the panel. Check WebView2 or use the CLI. {e}"),
         }

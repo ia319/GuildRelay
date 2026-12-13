@@ -1,5 +1,26 @@
 "use strict";
 
+async function reviewDraft({ draft, bot_id, user_id, temporary }) {
+  const decide = async approved => {
+    await request("decide", { request_id: draft.request_id, approved, bot: bot_id, user: user_id });
+    sheet.close();
+    notice(approved ? "Decision sent. Check the result in the requesting session." : "Request declined.");
+    await refresh();
+  };
+  const decline = button("Decline", () => decide(false));
+  show("Agent request", node("p", "A local agent requested access to Discord messages."), decline);
+  if (temporary) {
+    notice("A session-only connection cannot be shared. Save the connection before reviewing.");
+    return;
+  }
+  const { spec, source } = await request("preview", { spec: draft.spec });
+  if (!decline.isConnected) return;
+  const approve = button("Approve and save stopped", () => decide(true), "primary");
+  show("Agent request", node("h3", "#" + source.name + " → " + spec.conversation),
+    node("p", "Review the exact destination, instructions, and rules. Approval allows this agent to start monitoring later."),
+    node("pre", JSON.stringify(spec, null, 2)), decline, approve);
+}
+
 function field(parent, text, value, choices) {
   const label = node("label", text);
   const input = node(choices ? "select" : typeof value === "string" ? "textarea" : "input");

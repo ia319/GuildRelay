@@ -1,5 +1,11 @@
 //! MCP Apps discovery and explicit fallback to the local executable.
+use crate::{
+    access,
+    relay::{Error, Result, Spec},
+    runtime::Runtime,
+};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 const URI: &str = "ui://guild-relay/panel.html";
 const MIME: &str = "text/html;profile=mcp-app";
@@ -20,14 +26,129 @@ pub(crate) fn read(uri: &Value) -> Option<Value> {
     Some(json!({"contents":[{"uri":URI,"mimeType":MIME,"text":html}]}))
 }
 
+struct Approval {
+    id: String,
+    target: String,
+    spec: Option<Spec>,
+    expires: Instant,
+    outcome: Option<Value>,
+}
+
+impl Approval {
+    fn expire(&mut self) {
+        if self.outcome.is_none() && Instant::now() >= self.expires {
+            self.outcome = Some(json!({"status":"expired"}));
+        }
+    }
+
+    fn decide(&mut self, response: &Value, runtime: &mut Option<Runtime>) -> Result<()> {
+        self.expire();
+        if response["request_id"] != self.id || self.outcome.is_some() {
+            return Ok(());
+        }
+        // Consume first. A second click, pipe replay or failed write cannot retry a grant.
+        self.outcome = Some(json!({"status":"cancelled"}));
+        if response["approved"] != true {
+            return Ok(());
+        }
+        if runtime.is_none() {
+            *runtime = Some(Runtime::open(access::Account::saved()?, false)?);
+        }
+        let r = runtime.as_mut().ok_or(Error::Denied)?;
+        if !r.current_credentials()
+            || response["bot"] != r.account.bot.to_string()
+            || response["user"] != r.account.user.to_string()
+        {
+            return Err(Error::Denied);
+        }
+        let saved = r.grant(self.spec.take().ok_or(Error::Denied)?)?;
+        self.outcome = Some(json!({"status":"approved","id":saved.id,"version":saved.version}));
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Panel {
     embedded: bool,
+    approval: Option<Approval>,
+    responses: Option<std::sync::mpsc::Receiver<Value>>,
     #[cfg(all(windows, feature = "desktop"))]
     child: Option<std::process::Child>,
 }
 
 impl Panel {
+    pub(crate) fn propose(&mut self, spec: Spec) -> Result<String> {
+        spec.validate()?;
+        if serde_json::to_vec(&spec)?.len() > 65536 {
+            return Err(Error::Invalid);
+        }
+        if let Some(old) = &mut self.approval {
+            old.expire();
+            if old.outcome.is_none() {
+                if old.spec.as_ref() == Some(&spec) {
+                    return Ok(old.id.clone());
+                }
+                return Err(Error::Conflict);
+            }
+        }
+        let id = format!(
+            "{:032x}",
+            u128::from_le_bytes(access::random_key()?[..16].try_into().unwrap())
+        );
+        self.approval = Some(Approval {
+            id: id.clone(),
+            target: spec.conversation.clone(),
+            spec: Some(spec),
+            expires: Instant::now() + Duration::from_secs(600),
+            outcome: None,
+        });
+        Ok(id)
+    }
+
+    pub(crate) fn outcome(
+        &mut self,
+        id: &Value,
+        target: Option<&str>,
+        cancel: bool,
+    ) -> Result<Value> {
+        let approval = self
+            .approval
+            .as_mut()
+            .filter(|a| id == a.id.as_str() && Some(a.target.as_str()) == target)
+            .ok_or(Error::Denied)?;
+        approval.expire();
+        if cancel && approval.outcome.is_none() {
+            approval.outcome = Some(json!({"status":"cancelled"}));
+        }
+        let mut value = approval
+            .outcome
+            .clone()
+            .unwrap_or_else(|| json!({"status":"pending"}));
+        value["request_id"] = json!(approval.id);
+        value["schema_version"] = json!("1.0");
+        Ok(value)
+    }
+
+    pub(crate) fn receive(&mut self, runtime: &mut Option<Runtime>) {
+        if let Some(approval) = &mut self.approval {
+            approval.expire();
+            if let Some(rx) = &self.responses {
+                while let Ok(reply) = rx.try_recv() {
+                    if let Err(e) = approval.decide(&reply, runtime) {
+                        approval.outcome = Some(json!({"status":"error","reason":e.to_string()}));
+                    }
+                }
+            }
+            if approval.outcome.is_some() && approval.spec.take().is_some() {
+                #[cfg(all(windows, feature = "desktop"))]
+                if let Some(pipe) = self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
+                    use std::io::Write;
+                    let _ = writeln!(pipe, "null");
+                }
+            }
+        }
+    }
+
     pub(crate) fn initialize(&mut self, params: &Value) {
         self.embedded =
             params["capabilities"]["extensions"]["io.modelcontextprotocol/ui"]["mimeTypes"]
@@ -67,26 +188,94 @@ impl Panel {
     #[cfg(all(windows, feature = "desktop"))]
     fn launch(&mut self) -> std::io::Result<&'static str> {
         use std::{
+            io::{BufRead, BufReader, Write},
             os::windows::process::CommandExt,
             process::{Command, Stdio},
         };
-        if let Some(child) = &mut self.child
-            && child.try_wait()?.is_none()
-        {
-            return Ok("already_open");
+        let existing = self
+            .child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if !existing {
+            let mut child = Command::new(std::env::current_exe()?)
+                .args(["panel", "--hosted"])
+                .creation_flags(0x08000000)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let stdout = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                {
+                    if let Ok(reply) = serde_json::from_str(&line)
+                        && tx.send(reply).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            self.responses = Some(rx);
+            self.child = Some(child);
         }
-        let mut child = Command::new(std::env::current_exe()?)
-            .arg("panel")
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        if child.try_wait()?.is_some() {
+        let pipe = self
+            .child
+            .as_mut()
+            .and_then(|c| c.stdin.as_mut())
+            .ok_or(std::io::ErrorKind::BrokenPipe)?;
+        if !existing
+            && !self
+                .responses
+                .as_ref()
+                .and_then(|rx| rx.recv_timeout(Duration::from_secs(6)).ok())
+                .is_some_and(|msg| msg["ready"] == true)
+        {
             return Err(std::io::ErrorKind::NotConnected.into());
         }
-        self.child = Some(child);
-        Ok("opening")
+        if let Some(a) = &mut self.approval {
+            a.expire();
+            if a.outcome.is_none() {
+                writeln!(pipe, "{}", json!({"request_id":a.id,"spec":a.spec}))?;
+            }
+        }
+        Ok(if existing { "already_open" } else { "opened" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_or_replayed_decisions_cannot_grant_access() {
+        let mut panel = Panel::default();
+        let spec: Spec = serde_json::from_value(
+            json!({"guild":"3","channel":"4","conversation":"a","config":{"version":1}}),
+        )
+        .unwrap();
+        let id = panel.propose(spec.clone()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        panel.responses = Some(rx);
+        let mut runtime = Some(Runtime::open(access::Account::synthetic(), true).unwrap());
+        tx.send(json!({"request_id":id,"approved":false})).unwrap();
+        tx.send(json!({"request_id":id,"approved":true})).unwrap();
+        panel.receive(&mut runtime);
+        assert_eq!(
+            panel.outcome(&json!(id), Some("a"), false).unwrap()["status"],
+            "cancelled"
+        );
+        let next = panel.propose(spec).unwrap();
+        panel.approval.as_mut().unwrap().expires = Instant::now();
+        tx.send(json!({"request_id":next,"approved":true})).unwrap();
+        panel.receive(&mut runtime);
+        assert_eq!(
+            panel.outcome(&json!(next), Some("a"), false).unwrap()["status"],
+            "expired"
+        );
+        assert!(panel.approval.unwrap().spec.is_none());
+        assert!(runtime.unwrap().list(None).unwrap().is_empty());
     }
 }

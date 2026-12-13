@@ -88,6 +88,16 @@ def local(page):
     spec = page.evaluate("calls.filter(v=>v.op==='apply').at(-1).spec")
     assert spec["selection"]["message"] == "6" and spec["config"]["delivery"]["mode"] == "on_demand"
     assert page.evaluate("calls.find(v=>v.op==='start')") == {"op":"start", "id":"binding", "version":1}
+    page.evaluate("""spec => {
+      response = {...response,bot_id:'9',user_id:'8',draft:{request_id:'unique',spec}};
+      return refresh();
+    }""", spec)
+    page.click("text=Review agent request")
+    page.wait_for_selector("text=Approve and save stopped")
+    assert not page.evaluate("calls.some(v=>v.op==='decide')")
+    page.click("text=Approve and save stopped")
+    assert page.evaluate("calls.find(v=>v.op==='decide')") == {
+        "op":"decide", "approved":True, "request_id":"unique", "bot":"9", "user":"8"}
     page.evaluate("""() => {
       response = {...response, subscriptions:[{pending:12,capacity_warning:true,owned_here:true,
         subscription:{id:"a",version:8,owner:"this",state:"listening",
