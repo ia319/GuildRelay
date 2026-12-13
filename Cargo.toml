@@ -1,0 +1,8 @@
+[package]
+name = "guild-relay"
+version = "0.1.0"
+edition = "2024"
+description = "A local Discord message bridge for AI agents"
+
+[lints.rust]
+unsafe_code = "deny"

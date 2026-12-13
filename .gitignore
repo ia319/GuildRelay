@@ -1,0 +1,17 @@
+/target/
+
+# Local credentials and runtime state
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.log
+
+# Local editor and OS files
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
