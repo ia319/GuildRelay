@@ -76,13 +76,24 @@ fn correction_bypasses_batch_but_never_steers_an_unrelated_turn() {
         entry.observe(&config, edit("Another time")),
         Decision::Pending
     );
-    assert!(!entry.acknowledge(1));
     let correction = entry.pending().unwrap();
     assert_eq!(correction.revision, 2);
     assert_eq!(correction.replaces_revision, None);
     assert_eq!(correction.action(HostState::Idle), Action::Start);
     assert_eq!(correction.action(HostState::UnrelatedTurn), Action::Hold);
     assert_eq!(correction.action(HostState::EligibleTurn), Action::Steer);
+    assert!(!entry.acknowledge(1));
+    let still_pending = entry.pending().unwrap();
+    assert_eq!(still_pending.revision, 2);
+    assert_eq!(still_pending.replaces_revision, Some(1));
+    let deletion = Observation {
+        position: 3.try_into().unwrap(),
+        change: Change::Delete,
+        ..baseline()
+    };
+    assert_eq!(entry.observe(&config, deletion), Decision::Pending);
+    assert_eq!(entry.pending().unwrap().notice, Notice::Deleted);
+    assert_eq!(entry.pending().unwrap().replaces_revision, Some(1));
 }
 
 #[test]

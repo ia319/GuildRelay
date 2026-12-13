@@ -4,6 +4,7 @@ use crate::config::{BusyPolicy, Config, Mode, Trigger};
 use crate::message::{Author, Effect, Field, Message, MessageKey, MessageState, Observation};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -74,16 +75,12 @@ pub struct Entry {
     state: MessageState,
     confirmed: Option<u64>,
     pending: Option<Pending>,
+    // An edit can supersede a first submission before its receipt arrives.
+    // Preserve only eligible revision ranges, leaving gaps for excluded versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    superseded: Vec<RangeInclusive<u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    cancelled: Option<Cancelled>,
-}
-
-// A stop at the local queue cannot prove that the host did not receive a copy.
-// Keep only the revision and a bodyless notice until a matching receipt arrives.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Cancelled {
-    revision: u64,
-    withdrawal: Pending,
+    deferred_withdrawal: Option<Pending>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +102,8 @@ impl Entry {
             state: MessageState::default(),
             confirmed: None,
             pending: None,
-            cancelled: None,
+            superseded: Vec::new(),
+            deferred_withdrawal: None,
         }
     }
 
@@ -157,7 +155,8 @@ impl Entry {
             _ => &[],
         };
         let (mode, busy_policy) = config.strategy(message, trigger, fields);
-        self.cancelled = None;
+        self.remember_unconfirmed();
+        self.deferred_withdrawal = None;
         self.pending = Some(Pending {
             revision: self.state.revision(),
             replaces_revision: self.confirmed,
@@ -167,6 +166,23 @@ impl Entry {
             busy_policy,
         });
         Decision::Pending
+    }
+
+    fn remember_unconfirmed(&mut self) {
+        if self.confirmed.is_some() {
+            return;
+        }
+        let Some(previous) = self.pending.as_ref() else {
+            return;
+        };
+        let revision = previous.revision;
+        if let Some(last) = self.superseded.last_mut()
+            && last.end().checked_add(1) == Some(revision)
+        {
+            *last = *last.start()..=revision;
+        } else {
+            self.superseded.push(revision..=revision);
+        }
     }
 
     fn withdraw(
@@ -192,29 +208,38 @@ impl Entry {
             self.pending = Some(withdrawal);
             return Decision::Pending;
         }
-        if let Some(original) = self.pending.take() {
-            self.cancelled = Some(Cancelled {
-                revision: original.revision,
-                withdrawal,
-            });
-            return Decision::Cancel;
+        self.remember_unconfirmed();
+        if !self.superseded.is_empty() {
+            self.deferred_withdrawal = Some(withdrawal);
         }
-        if let Some(cancelled) = &mut self.cancelled {
-            // A later deletion supersedes an unconfirmed filter retraction.
-            cancelled.withdrawal = withdrawal;
+        if self.pending.take().is_some() {
+            Decision::Cancel
+        } else {
+            Decision::Ignore
         }
-        Decision::Ignore
     }
 
     /// Acknowledge only a confirmed receipt for this binding, key, and revision.
     /// A receipt for a cancelled first delivery makes its withdrawal pending exactly once.
-    /// Other stale receipts cannot consume newer work.
+    /// Returns false if no work was consumed or released. A superseded receipt can
+    /// establish a baseline but must leave a newer, still eligible notice pending.
     pub fn acknowledge(&mut self, revision: u64) -> bool {
-        if let Some(mut cancelled) = self.cancelled.take_if(|c| c.revision == revision) {
+        if self
+            .superseded
+            .iter()
+            .any(|range| range.contains(&revision))
+        {
             self.confirmed = Some(revision);
-            cancelled.withdrawal.replaces_revision = Some(revision);
-            self.pending = Some(cancelled.withdrawal);
-            return true;
+            self.superseded.clear();
+            if let Some(mut withdrawal) = self.deferred_withdrawal.take() {
+                withdrawal.replaces_revision = Some(revision);
+                self.pending = Some(withdrawal);
+                return true;
+            }
+            if let Some(current) = &mut self.pending {
+                current.replaces_revision = Some(revision);
+            }
+            return false;
         }
         let Some(pending) = self.pending.as_ref().filter(|p| p.revision == revision) else {
             return false;
@@ -224,6 +249,7 @@ impl Entry {
             Notice::Deleted | Notice::Retracted => None,
         };
         self.pending = None;
+        self.superseded.clear();
         true
     }
 }

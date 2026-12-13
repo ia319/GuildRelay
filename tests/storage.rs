@@ -116,7 +116,6 @@ fn a_second_connection_cannot_consume_a_newer_edit_with_an_old_receipt() {
         ..baseline()
     };
     second.ingest([(&target, &config, changed)]).unwrap();
-    assert!(!first.acknowledge(&target, baseline().key, 1).unwrap());
     let queued = first.pending(&target, 10).unwrap();
     assert_eq!(queued.len(), 1);
     let notice = queued[0].pending().unwrap();
@@ -127,6 +126,11 @@ fn a_second_connection_cannot_consume_a_newer_edit_with_an_old_receipt() {
     assert_eq!(message.content, "Updated");
     assert_eq!(message.attachments[0].filename, "log.txt");
     assert_eq!(message.mentions.len(), 1);
+    assert!(!first.acknowledge(&target, baseline().key, 1).unwrap());
+    let remaining = second.pending(&target, 1).unwrap();
+    let edit = remaining[0].pending().unwrap();
+    assert_eq!(edit.revision, 2);
+    assert_eq!(edit.replaces_revision, Some(1));
     assert!(first.acknowledge(&target, baseline().key, 2).unwrap());
     assert!(second.pending(&target, 1).unwrap().is_empty());
 }
@@ -172,6 +176,66 @@ fn a_late_first_receipt_releases_one_bodyless_withdrawal_after_restart() {
     );
     assert!(!store.acknowledge(&a, original.key(), revision).unwrap());
     assert!(store.pending(&a, 1).unwrap().is_empty());
+}
+
+#[test]
+fn a_first_receipt_survives_intervening_edits_and_requalification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let target = binding("one");
+    let config = Config::parse("version=1\n[filter]\ninclude_keywords=['Deployment']").unwrap();
+    for requalify in [false, true] {
+        let mut store = Store::open(&path, &TEST_KEY).unwrap();
+        store.ingest([(&target, &config, baseline())]).unwrap();
+        let original = store.pending(&target, 1).unwrap().pop().unwrap();
+        let edit = |pos: u64, content: &str| Observation {
+            position: pos.try_into().unwrap(),
+            change: Change::Update(Edit {
+                content: Some(content.to_owned()),
+                ..Edit::default()
+            }),
+            ..baseline()
+        };
+        let expected = if requalify {
+            let snapshot = Observation {
+                position: 3.try_into().unwrap(),
+                ..baseline()
+            };
+            store
+                .ingest([
+                    (&target, &config, edit(2, "hidden")),
+                    (&target, &config, snapshot),
+                    (&target, &config, edit(4, "excluded again")),
+                ])
+                .unwrap();
+            assert!(!store.acknowledge(&target, original.key(), 2).unwrap());
+            Notice::Retracted
+        } else {
+            let deleted = Observation {
+                position: 3.try_into().unwrap(),
+                change: Change::Delete,
+                ..baseline()
+            };
+            store
+                .ingest([
+                    (&target, &config, edit(2, "Deployment started")),
+                    (&target, &config, deleted),
+                ])
+                .unwrap();
+            Notice::Deleted
+        };
+        assert!(store.pending(&target, 10).unwrap().is_empty());
+        drop(store);
+        let mut reopened = Store::open(&path, &TEST_KEY).unwrap();
+        assert!(reopened.acknowledge(&target, original.key(), 1).unwrap());
+        let result = reopened.pending(&target, 10).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].pending().unwrap().notice, expected);
+        assert_eq!(result[0].pending().unwrap().replaces_revision, Some(1));
+        assert!(result[0].message().is_none());
+        assert!(!reopened.acknowledge(&target, original.key(), 1).unwrap());
+        reopened.forget(&target).unwrap();
+    }
 }
 
 #[test]

@@ -160,7 +160,7 @@ impl Store {
     }
 
     /// Record a confirmed receipt for this target. A late receipt for a cancelled first
-    /// delivery queues a withdrawal. False means no matching revision was found.
+    /// delivery queues a withdrawal. False means no pending item was consumed or released.
     pub fn acknowledge(
         &mut self,
         binding: &Binding<'_>,
@@ -175,12 +175,14 @@ impl Store {
         let Some(mut entry) = load_entry(&tx, &id, key)? else {
             return Ok(false);
         };
-        if !entry.acknowledge(revision) {
-            return Ok(false);
+        let previous = entry.pending().and_then(|p| p.replaces_revision);
+        let handled = entry.acknowledge(revision);
+        // An old receipt can establish the baseline without consuming the pending edit.
+        if handled || previous != entry.pending().and_then(|p| p.replaces_revision) {
+            save_entry(&tx, &id, &entry)?;
         }
-        save_entry(&tx, &id, &entry)?;
         tx.commit()?;
-        Ok(true)
+        Ok(handled)
     }
 
     /// Remove all message data for this exact binding after revocation.
