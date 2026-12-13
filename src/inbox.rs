@@ -74,6 +74,16 @@ pub struct Entry {
     state: MessageState,
     confirmed: Option<u64>,
     pending: Option<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cancelled: Option<Cancelled>,
+}
+
+// A stop at the local queue cannot prove that the host did not receive a copy.
+// Keep only the revision and a bodyless notice until a matching receipt arrives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Cancelled {
+    revision: u64,
+    withdrawal: Pending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +105,7 @@ impl Entry {
             state: MessageState::default(),
             confirmed: None,
             pending: None,
+            cancelled: None,
         }
     }
 
@@ -146,6 +157,7 @@ impl Entry {
             _ => &[],
         };
         let (mode, busy_policy) = config.strategy(message, trigger, fields);
+        self.cancelled = None;
         self.pending = Some(Pending {
             revision: self.state.revision(),
             replaces_revision: self.confirmed,
@@ -163,32 +175,47 @@ impl Entry {
         received_at: DateTime<Utc>,
         config: &Config,
     ) -> Decision {
-        if self.confirmed.is_none() {
-            return if self.pending.take().is_some() {
-                Decision::Cancel
-            } else {
-                Decision::Ignore
-            };
-        }
         let mode = if config.delivery.mode == Mode::OnDemand {
             Mode::OnDemand
         } else {
             Mode::Immediate
         };
-        self.pending = Some(Pending {
+        let withdrawal = Pending {
             revision: self.state.revision(),
             replaces_revision: self.confirmed,
             received_at,
             notice,
             mode,
             busy_policy: BusyPolicy::Steer,
-        });
-        Decision::Pending
+        };
+        if self.confirmed.is_some() {
+            self.pending = Some(withdrawal);
+            return Decision::Pending;
+        }
+        if let Some(original) = self.pending.take() {
+            self.cancelled = Some(Cancelled {
+                revision: original.revision,
+                withdrawal,
+            });
+            return Decision::Cancel;
+        }
+        if let Some(cancelled) = &mut self.cancelled {
+            // A later deletion supersedes an unconfirmed filter retraction.
+            cancelled.withdrawal = withdrawal;
+        }
+        Decision::Ignore
     }
 
     /// Acknowledge only a confirmed receipt for this binding, key, and revision.
-    /// A stale or missing receipt requires reconciliation and cannot consume newer work.
+    /// A receipt for a cancelled first delivery makes its withdrawal pending exactly once.
+    /// Other stale receipts cannot consume newer work.
     pub fn acknowledge(&mut self, revision: u64) -> bool {
+        if let Some(mut cancelled) = self.cancelled.take_if(|c| c.revision == revision) {
+            self.confirmed = Some(revision);
+            cancelled.withdrawal.replaces_revision = Some(revision);
+            self.pending = Some(cancelled.withdrawal);
+            return true;
+        }
         let Some(pending) = self.pending.as_ref().filter(|p| p.revision == revision) else {
             return false;
         };

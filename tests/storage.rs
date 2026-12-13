@@ -132,6 +132,49 @@ fn a_second_connection_cannot_consume_a_newer_edit_with_an_old_receipt() {
 }
 
 #[test]
+fn a_late_first_receipt_releases_one_bodyless_withdrawal_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let (a, b) = (binding("one"), binding("two"));
+    let config = Config::parse("version=1").unwrap();
+    let mut store = Store::open(&path, &TEST_KEY).unwrap();
+    store
+        .ingest([(&a, &config, baseline()), (&b, &config, baseline())])
+        .unwrap();
+    let original = store.pending(&a, 1).unwrap().pop().unwrap();
+    let revision = original.pending().unwrap().revision;
+    let deleted = Observation {
+        position: 2.try_into().unwrap(),
+        change: Change::Delete,
+        ..baseline()
+    };
+    store
+        .ingest([(&a, &config, deleted.clone()), (&b, &config, deleted)])
+        .unwrap();
+    assert!(store.pending(&a, 1).unwrap().is_empty());
+    drop(store);
+
+    let mut store = Store::open(&path, &TEST_KEY).unwrap();
+    assert!(!store.acknowledge(&a, original.key(), revision + 1).unwrap());
+    assert!(store.acknowledge(&a, original.key(), revision).unwrap());
+    assert!(!store.acknowledge(&a, original.key(), revision).unwrap());
+    assert!(store.pending(&b, 1).unwrap().is_empty());
+    let withdrawals = store.pending(&a, 10).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    let pending = withdrawals[0].pending().unwrap();
+    assert_eq!(pending.notice, Notice::Deleted);
+    assert_eq!(pending.replaces_revision, Some(revision));
+    assert!(withdrawals[0].message().is_none());
+    assert!(
+        store
+            .acknowledge(&a, original.key(), pending.revision)
+            .unwrap()
+    );
+    assert!(!store.acknowledge(&a, original.key(), revision).unwrap());
+    assert!(store.pending(&a, 1).unwrap().is_empty());
+}
+
+#[test]
 fn unsolicited_edits_do_not_allocate_rows_and_bulk_deletion_is_durable() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.db");

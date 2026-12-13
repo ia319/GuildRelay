@@ -116,6 +116,32 @@ fn an_excluded_edit_retracts_without_leaking_the_new_body() {
 }
 
 #[test]
+fn late_receipts_respect_on_demand_and_superseding_deletions() {
+    let config = Config::parse(
+        "version=1\n[delivery]\nmode='on_demand'\n[filter]\ninclude_keywords=['Deployment']",
+    )
+    .unwrap();
+    let mut entry = Entry::new(baseline().key);
+    entry.observe(&config, baseline());
+    assert_eq!(entry.observe(&config, edit("Filtered")), Decision::Cancel);
+    assert!(entry.pending().is_none());
+    let mut before_delete = entry.clone();
+    assert!(before_delete.acknowledge(1));
+    assert_eq!(before_delete.pending().unwrap().notice, Notice::Retracted);
+    let deleted = Observation {
+        position: 3.try_into().unwrap(),
+        change: Change::Delete,
+        ..baseline()
+    };
+    entry.observe(&config, deleted);
+    assert!(entry.acknowledge(1));
+    let pending = entry.pending().unwrap();
+    assert_eq!(pending.notice, Notice::Deleted);
+    assert_eq!(pending.action(HostState::Idle), Action::ReadOnDemand);
+    assert!(entry.message().is_none());
+}
+
+#[test]
 fn self_messages_foreign_keys_and_unsolicited_edits_are_silent() {
     let config = Config::parse("version=1").unwrap();
     let mut event = baseline();

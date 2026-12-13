@@ -159,8 +159,8 @@ impl Store {
         Ok(entries)
     }
 
-    /// Clear only the exact revision confirmed by this target. False means no matching
-    /// pending item, including when an edit arrived while delivery was in flight.
+    /// Record a confirmed receipt for this target. A late receipt for a cancelled first
+    /// delivery queues a withdrawal. False means no matching revision was found.
     pub fn acknowledge(
         &mut self,
         binding: &Binding<'_>,
