@@ -56,6 +56,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Read the retained revision for a single authorized key without consuming it.
+    pub fn lookup(&self, binding: &Binding<'_>, key: MessageKey) -> Result<Option<Entry>, Error> {
+        binding.check(key)?;
+        load_entry(&self.db, &serde_json::to_string(binding)?, key)
+    }
     /// Open a local file with a caller-supplied random 256-bit key. A wrong key,
     /// plaintext file, or unknown format must fail without replacing existing data.
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, Error> {

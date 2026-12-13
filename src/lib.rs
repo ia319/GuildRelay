@@ -6,6 +6,7 @@ pub mod control;
 pub mod delivery;
 pub mod discord;
 pub mod gateway;
+pub mod history;
 pub mod inbox;
 pub mod message;
 pub mod relay;

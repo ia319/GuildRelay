@@ -19,6 +19,7 @@ pub enum Posts {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Selection {
+    pub allow_history: bool,
     pub message: Option<Id>,
     pub replies_to: Option<Id>,
     pub post_owner: Option<Id>,
