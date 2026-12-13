@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "guild-relay",
+  "version": "0.1.0",
+  "description": "Subscribe an authorized conversation to selected Discord messages.",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": { "displayName": "GuildRelay" }
+    }
+  }
+}
