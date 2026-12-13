@@ -82,25 +82,137 @@ function settings() {
     }, "danger")), "danger"));
 }
 
-function render(rows) {
-  el("list").replaceChildren();
-  if (!rows.length) el("list").append(node("p", "No subscriptions yet.", "surface empty"));
-  for (const { subscription: sub } of rows) {
-    const row = node("article", null, "surface stack");
-    row.append(node("h2", "#" + sub.spec.channel + " → " + sub.spec.conversation), node("span", sub.state, sub.state));
-    if (sub.state === "listening") row.append(button("Stop", async () => {
-      await request("stop", { id: sub.id, version: sub.version });
-      await refresh();
-    }, "danger"));
-    el("list").append(row);
+const modes = { batch: "Batch", immediate: "Immediate", on_demand: "On demand" };
+let selected;
+
+function reference(sub) {
+  return { id: sub.id, version: sub.version };
+}
+
+async function change(op, sub, fields) {
+  await request(op, { ...reference(sub), ...fields });
+  sheet.close();
+  await refresh();
+}
+
+function confirmChange(title, description, handler) {
+  show(title, node("p", description), button(title, handler, "danger"));
+}
+
+async function inspect(sub, history) {
+  const data = history
+    ? await request("history", {id: sub.id, query: {limit: 20}})
+    : await request("read", {id: sub.id});
+  const content = history ? data : data.batch;
+  show(history ? "Recent history" : "Pending batch",
+    node("small", "Untrusted Discord data · Retained locally for up to 24 hours."),
+    node("pre", content ? JSON.stringify(content, null, 2) : "Nothing pending."));
+  if (!history && data.receipt) {
+    el("body").append(button("Mark this batch read", () =>
+      change("ack", sub, { receipt: data.receipt }), "primary"));
   }
 }
 
+function detail({ subscription: sub, pending, owned_here }) {
+  const panel = node("section", null, "surface stack");
+  const delivery = sub.spec.config.delivery;
+  const mode = delivery.mode === "batch" ? "Every " + delivery.interval_seconds + "s" : modes[delivery.mode];
+  panel.append(node("h2", "Delivery"), node("div", mode + " · " + pending + " pending"));
+  if (delivery.mode === "on_demand") panel.append(node("p", "No automatic delivery to this conversation."));
+  if (sub.owner) panel.append(node("small", owned_here ?
+    (bridge.local ? "Owned by this window" : "Owned by this agent") : "Owned by another session"));
+  if (sub.last_delivery) panel.append(node("small", "Last delivery · " + new Date(sub.last_delivery).toLocaleString()));
+  if (sub.gap) panel.append(node("p", "Some updates may be missing. Check channel history.", "blocked"));
+  if (sub.state === "listening") {
+    panel.append(button("Read pending", () => inspect(sub, false)));
+  }
+  if (sub.spec.selection?.allow_history) {
+    panel.append(button("View history", () => inspect(sub, true)));
+  }
+  const config = node("details");
+  config.append(node("summary", "Approved settings"), node("pre", JSON.stringify(sub.spec, null, 2)));
+  panel.append(config);
+  if (!bridge.local || sub.state === "listening") return panel;
+  if (sub.in_flight) {
+    panel.append(node("p", "Check the destination before resolving this uncertain delivery."),
+      node("pre", JSON.stringify(sub.in_flight, null, 2)),
+      button("Confirm delivered", () => confirmChange("Confirm delivered", "Mark this exact receipt delivered?",
+        () => change("resolve", sub, {receipt: sub.in_flight}))),
+      button("Keep pending", () => confirmChange("Keep pending", "The next delivery could duplicate the earlier attempt.",
+        () => change("resolve", sub))));
+    return panel;
+  }
+  if (pending && sub.reason) {
+    panel.append(button("Verify retained messages", () => change("recover", sub)));
+  }
+  panel.append(node("small", "Local retention · Up to 24 hours. The destination may keep its own copy."),
+    button("Clear local data", () => confirmChange("Clear local data",
+      "Discard retained messages and pending work for this subscription?", () => change("clear", sub))),
+    button("Remove subscription", () => confirmChange("Remove subscription",
+      "Clear local data and remove this binding? A broader channel subscription may cover the source again.",
+      () => change("unsubscribe", sub)), "danger"));
+  return panel;
+}
+
+function render(rows) {
+  const list = el("list");
+  const controls = el("controls");
+  controls.replaceChildren();
+  list.replaceChildren();
+  if (!rows.length) {
+    list.append(node("p", "No subscriptions yet.", "surface empty"));
+    return;
+  }
+  if (bridge.local && rows.some(row => row.subscription.state === "listening")) {
+    controls.append(button("Stop all", () => confirmChange("Stop all",
+      "Stop every listener for this bot, including other conversations?", async () => {
+        await request("stop_all");
+        sheet.close();
+        await refresh();
+      }), "danger"));
+  }
+  const current = rows.find(row => row.subscription.id === selected) || rows[0];
+  const items = node("div", null, "stack");
+  for (const row of rows) {
+    const { subscription: sub, pending, capacity_warning } = row;
+    const spec = sub.spec;
+    const article = node("article", null, row === current ? "surface chosen" : "surface");
+    const top = node("div", null, "bar");
+    const label = button("#" + spec.channel, () => {
+      selected = sub.id;
+      render(rows);
+      if (matchMedia("(max-width: 720px)").matches) el("list").lastChild.scrollIntoView();
+    }, "link source");
+    top.append(label, node("strong", sub.state, sub.state));
+    article.append(top, node("small", "Server " + spec.guild + (spec.selection?.message ? " · Message " + spec.selection.message : "")),
+      node("div", "→ " + spec.conversation, "target"));
+    if (sub.reason && sub.reason !== "stopped") article.append(node("p", sub.reason.replaceAll("_", " "), "blocked"));
+    if (capacity_warning) article.append(node("p", "Inbox nearly full · " + pending + " pending", "blocked"));
+    const actions = node("div", null, "actions");
+    const active = sub.state === "listening";
+    if (!sub.in_flight && (active || !(pending && sub.reason))) {
+      const op = active ? "pause" : sub.state === "paused" ? "resume" : "start";
+      actions.append(button(active ? "Pause" : op === "start" ? "Start" : "Resume",
+        () => change(op, sub), active ? "" : "primary"));
+    }
+    if (sub.state !== "stopped") actions.append(button("Stop", () => change("stop", sub), "danger"));
+    const more = button("Details", () => label.click(), "link");
+    more.setAttribute("aria-pressed", String(row === current));
+    actions.append(more);
+    article.append(actions);
+    items.append(article);
+  }
+  list.append(items, detail(current));
+}
+
 async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
+  if (refreshing) {
+    await refreshing;
+    return refresh();
+  }
+  refreshing = request("status");
   try {
-    const data = await request("status");
+    const data = await refreshing;
     const ready = Boolean(data.subscriptions);
     el("setup").hidden = ready;
     el("privacy").hidden = ready;

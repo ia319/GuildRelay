@@ -55,6 +55,26 @@ def local(page):
     assert not page.locator("#privacy").is_visible()
     assert page.locator("img").count() == 0
     fits(page)
+    page.evaluate("""() => {
+      response = {...response, subscriptions:[{pending:12,capacity_warning:true,owned_here:true,
+        subscription:{id:"a",version:8,owner:"this",state:"listening",
+          spec:{guild:"3",channel:"123456789012345678",conversation:"c".repeat(100),
+                selection:{},config:{delivery:{mode:"on_demand"}}}}}]};
+      return refresh();
+    }""")
+    page.wait_for_selector("text=Stop all")
+    assert "No automatic" in page.inner_text("#list")
+    fits(page)
+    page.get_by_role("button", name="Stop", exact=True).click()
+    assert page.evaluate("calls.find(v=>v.op==='stop')") == {"op": "stop", "id": "a", "version": 8}
+    page.evaluate("""() => {
+      response = structuredClone(response);
+      Object.assign(response.subscriptions[0].subscription, {state:"blocked",reason:"backlog_full"});
+      return refresh();
+    }""")
+    page.wait_for_selector("text=Verify retained messages")
+    assert not page.get_by_role("button", name="Start", exact=True).count()
+    fits(page)
 
 
 def credentials(page):

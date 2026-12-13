@@ -570,7 +570,8 @@ impl Runtime {
             let pending = self.catalog.count(&sub)?;
             let capacity = sub.spec.config.delivery.max_pending_messages.get();
             let warning = pending >= capacity - capacity / 5;
-            rows.push(json!({"subscription":sub,"pending":pending,"capacity_warning":warning}));
+            let owned_here = sub.owner.as_ref() == Some(&self.owner);
+            rows.push(json!({"subscription":sub,"pending":pending,"capacity_warning":warning,"owned_here":owned_here}));
         }
         Ok(
             json!({"bot":self.account.name,"bot_id":self.account.bot,"subscriptions":rows,

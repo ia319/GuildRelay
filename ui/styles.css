@@ -43,7 +43,7 @@ header, .bar, .brand, .actions, footer { display: flex; align-items: center; fle
 header, .bar { justify-content: space-between }
 header { padding: 23px clamp(18px, 3vw, 36px) }
 .brand { font-size: 19px; gap: 9px; letter-spacing: -.045em }
-#connection::before {
+#connection::before, article strong::before {
   content: ""; display: inline-block; vertical-align: 2px;
   margin-right: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
 }
@@ -86,9 +86,20 @@ pre { padding: 14px; background: var(--soft); border-radius: 10px; max-height: 4
 .bar { margin-bottom: 20px }
 #body, #list, .stack, form { display: grid; gap: 16px }
 #list { align-items: start }
+#list:has(article) { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 28px }
+#list > .stack:first-child { gap: 6px }
 .surface { padding: 18px; border-radius: 16px }
+#list > section { border: 1px solid var(--line); padding: 22px }
 .empty { text-align: center; padding: 14vh 0 }
 article { border: 1px solid var(--line) }
+article .bar { margin-bottom: 4px }
+article .actions { margin-top: 16px }
+article .actions .link { margin-left: auto; color: var(--muted) }
+.target { margin: 6px 0 }
+.source { font-size: 16px; font-weight: 600; text-align: left; overflow-wrap: anywhere }
+.chosen { background: var(--soft); border-color: transparent }
+.chosen button:not(.primary, .link):hover { background: var(--hover) }
+strong { text-transform: capitalize; font-size: 13px; font-weight: 500 }
 .foot { text-align: center; margin-top: 28px }
 #notice { margin: 0 auto 16px; padding: 12px 18px; background: var(--soft); border-radius: 12px }
 dialog {
@@ -107,12 +118,15 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .credentials main { padding: 24px; justify-content: center }
 .credentials form { gap: 12px }
 .credentials button { margin-top: 4px; padding-block: 11px }
+@media (max-width: 720px) {
+  #list:has(article) { grid-template-columns: minmax(0, 1fr); gap: 16px }
+}
 @media (max-width: 460px) {
   header { padding-block: 17px }
   .brand { font-size: 17px; gap: 6px }
   .brand svg { width: 23px; height: 23px }
   #connection, footer { font-size: 12px }
-  .surface { padding: 15px }
+  .surface, #list > section { padding: 15px }
   button { padding-inline: 12px }
   #setupHint { font-size: 15px }
   #connect { font-size: 14px }
