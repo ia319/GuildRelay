@@ -5,9 +5,12 @@ use std::process::ExitCode;
 
 const HELP: &str = "GuildRelay
 
-Usage: guild-relay [OPTIONS] [connect]
+Usage: guild-relay [OPTIONS] [connect|bind|stdio|mcp]
 
   connect        Link a Discord bot and subscriber on this computer
+  bind           Approve an exact source and conversation interactively
+  stdio          Read one JSON request per line until EOF
+  mcp            Serve the GuildRelay MCP tools over stdio
 
 Options:
   -h, --help     Show this help
@@ -20,6 +23,15 @@ fn main() -> ExitCode {
         println!("{HELP}");
     } else if args == ["--version"] || args == ["-V"] {
         println!("GuildRelay {}", env!("CARGO_PKG_VERSION"));
+    } else if args == ["bind"] && std::io::stdin().is_terminal() {
+        if let Err(e) = bind() {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    } else if args == ["mcp"] || args == ["stdio"] {
+        if guild_relay::control::serve(args == ["mcp"]).is_err() {
+            return ExitCode::FAILURE;
+        }
     } else if args == ["connect"] && std::io::stdin().is_terminal() {
         match rpassword::prompt_password("Discord bot token (hidden): ")
             .map_err(|_| guild_relay::access::Error::Credential)
@@ -40,4 +52,58 @@ fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+fn bind() -> Result<(), Box<dyn std::error::Error>> {
+    use guild_relay::{config::Config, relay::Spec, runtime::Runtime};
+    let account = Account::saved()?;
+    let ask = |question: &str| -> std::io::Result<String> {
+        eprintln!("{question}");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        Ok(line.trim().to_owned())
+    };
+    let guilds = account.guilds()?;
+    for (i, (_, name)) in guilds.iter().enumerate() {
+        eprintln!("{}: {:?}", i + 1, name);
+    }
+    let index = ask("Choose a server by number")?.parse::<usize>()?;
+    let guild = guilds.get(index.wrapping_sub(1)).ok_or("Unknown server")?.0;
+    let channels = account.channels(guild)?;
+    for (i, c) in channels.iter().enumerate() {
+        eprintln!("{}: {:?}", i + 1, c.name);
+    }
+    let index = ask("Choose a channel by number")?.parse::<usize>()?;
+    let channel = channels
+        .get(index.wrapping_sub(1))
+        .ok_or("Unknown channel")?;
+    let conversation = match env::var("CODEX_THREAD_ID") {
+        Ok(id) => id,
+        Err(_) => ask("Destination conversation ID")?,
+    };
+    let file = ask("Path to a private TOML configuration, or Enter for defaults")?;
+    let config = if file.is_empty() {
+        Config::parse("version = 1")?
+    } else {
+        Config::load(std::path::Path::new(&file))?
+    };
+    eprintln!(
+        "Discord {guild} / {:?} ({}) to conversation {conversation:?} using {:?}.",
+        channel.name, channel.id, config.delivery.mode
+    );
+    if ask(
+        "Only share authorized data with a restricted analysis conversation. Type APPROVE to save.",
+    )? != "APPROVE"
+    {
+        return Err("Cancelled".into());
+    }
+    let sub = Runtime::open(account, false)?.grant(Spec {
+        guild,
+        channel: channel.id,
+        conversation,
+        task: String::new(),
+        config,
+    })?;
+    println!("Saved subscription {}. Monitoring is stopped.", sub.id);
+    Ok(())
 }

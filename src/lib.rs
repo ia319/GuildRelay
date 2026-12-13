@@ -2,6 +2,7 @@
 pub mod access;
 pub mod codex;
 pub mod config;
+pub mod control;
 pub mod delivery;
 pub mod discord;
 pub mod gateway;
