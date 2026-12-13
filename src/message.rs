@@ -239,6 +239,14 @@ impl MessageState {
             (Current::Unknown, Change::Update(_)) => return Effect::NeedsSnapshot,
             (Current::Live(_), Change::Create(_)) => Effect::Unchanged,
             (Current::Live(message), Change::Update(edit)) => {
+                // A freshly assigned local position may contain a delayed Discord edit.
+                if edit
+                    .edited_at
+                    .zip(message.edited_at)
+                    .is_some_and(|(next, old)| next < old)
+                {
+                    return Effect::Stale;
+                }
                 let mut fields = Vec::new();
                 if let Some(text) = edit.content
                     && message.content != text

@@ -175,6 +175,9 @@ fn dispatch(
     mut packet: Value,
 ) -> Result<(), Failure> {
     let seq = packet["s"].as_u64().ok_or(Failure::Reset)?;
+    if state.seq.is_some_and(|last| seq <= last) {
+        return Ok(());
+    }
     let kind = packet["t"].as_str().ok_or(Failure::Reset)?.to_owned();
     let data = packet["d"].take();
     let event = match kind.as_str() {
@@ -296,6 +299,17 @@ mod tests {
         assert_eq!(session.seq, Some(1));
         assert!(matches!(rx.recv(), Ok(Event::Ready)));
         assert!(dispatch(&mut session, &tx, next).is_ok());
+        assert_eq!(session.seq, Some(2));
+        let _ = rx.recv().unwrap();
+        assert!(
+            dispatch(
+                &mut session,
+                &tx,
+                json!({"s":1,"t":"MESSAGE_UPDATE","d":{}})
+            )
+            .is_ok()
+        );
+        assert!(rx.try_recv().is_err());
         assert_eq!(session.seq, Some(2));
     }
 }

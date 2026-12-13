@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("subscription changed during ingestion")]
+    StaleBinding,
     #[error("encrypted database operation failed")]
     Database(#[from] rusqlite::Error),
     #[error("invalid stored message")]
@@ -131,9 +133,27 @@ impl Store {
         &mut self,
         observations: impl IntoIterator<Item = (&'a Binding<'a>, &'a Config, Observation)>,
     ) -> Result<Vec<Decision>, Error> {
+        self.ingest_guarded(observations, None)
+    }
+
+    pub(crate) fn ingest_guarded<'a>(
+        &mut self,
+        observations: impl IntoIterator<Item = (&'a Binding<'a>, &'a Config, Observation)>,
+        expected: Option<(&str, i64)>,
+    ) -> Result<Vec<Decision>, Error> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Check after acquiring the write lock. A pause during a REST lookup must win.
+        if let Some((id, version)) = expected
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bindings WHERE id=?1 AND version=?2)",
+                params![id, version],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::StaleBinding);
+        }
         let mut decisions = Vec::new();
         for (binding, config, observation) in observations {
             let key = observation.key;

@@ -79,6 +79,14 @@ fn metadata_advances_order_without_triggering_a_correction() {
     assert_eq!(state.apply(event.position, event.change), Effect::Stale);
     assert_eq!(state.message().unwrap().content, "Deployment delayed");
     assert_eq!(state.revision(), 1);
+    let older =
+        serde_json::from_value(json!({"content":"outdated","edited_at":"2026-01-01T00:00:30Z"}))
+            .unwrap();
+    assert_eq!(
+        state.apply(5.try_into().unwrap(), Change::Update(older)),
+        Effect::Stale
+    );
+    assert_eq!(state.message().unwrap().content, "Deployment delayed");
 }
 
 #[test]

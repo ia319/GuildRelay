@@ -437,7 +437,10 @@ impl Runtime {
     }
 
     fn suspend(&mut self, sub: &mut Subscription, error: Error) -> Result<()> {
-        if matches!(error, Error::Conflict) {
+        if matches!(
+            error,
+            Error::Conflict | Error::Storage(crate::storage::Error::StaleBinding)
+        ) {
             return Ok(());
         }
         let revoke = matches!(
@@ -478,9 +481,21 @@ impl Runtime {
             return Err(Error::Conflict);
         }
         let binding = sub.at(channel);
-        self.catalog
-            .store
-            .ingest(events.into_iter().map(|e| (&binding, &sub.spec.config, e)))?;
+        let decisions = self.catalog.store.ingest_guarded(
+            events.into_iter().map(|e| (&binding, &sub.spec.config, e)),
+            Some((&sub.id, sub.version)),
+        )?;
+        if decisions.contains(&crate::inbox::Decision::NeedSnapshot) {
+            let id: Id = serde_json::from_value(data["id"].clone())?;
+            self.validate_source(sub, channel, id)?;
+            let fresh = self
+                .account
+                .bot_get(&format!("channels/{channel}/messages/{id}"))?;
+            if fresh["id"] != id.to_string() {
+                return Err(Error::Invalid);
+            }
+            return self.accept(sub, "MESSAGE_CREATE", &fresh);
+        }
         Ok(())
     }
 
@@ -621,6 +636,24 @@ mod tests {
         assert!(matches!(
             runtime.accept(&live, "MESSAGE_DELETE", &event),
             Err(Error::Conflict)
+        ));
+        let deletion = live
+            .source()
+            .observations(
+                "MESSAGE_DELETE",
+                &event,
+                runtime.catalog.next_position().unwrap(),
+                now(),
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(matches!(
+            runtime.catalog.store.ingest_guarded(
+                [(&live.binding(), &live.spec.config, deletion)],
+                Some((&live.id, live.version))
+            ),
+            Err(crate::storage::Error::StaleBinding)
         ));
         assert_eq!(
             runtime
