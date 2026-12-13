@@ -400,21 +400,30 @@ impl Runtime {
         self.drain_gateway(&mut subscriptions)?;
         if Instant::now() >= self.next_delivery && self.stream.as_ref().is_some_and(|s| s.ready) {
             self.next_delivery = Instant::now() + Duration::from_secs(2);
-            let mut sent = std::collections::HashSet::new();
-            for sub in &mut subscriptions {
-                if sub.state != State::Listening {
-                    continue;
-                }
-                if sent.contains(&sub.spec.conversation) {
-                    continue;
-                }
-                let before = sub.last_delivery;
-                if let Err(e) = self.flush(sub) {
-                    self.suspend(sub, e)?;
-                }
-                if before != sub.last_delivery {
-                    sent.insert(sub.spec.conversation.clone());
-                }
+            self.schedule(&mut subscriptions, Self::flush)?;
+        }
+        Ok(())
+    }
+
+    fn schedule(
+        &mut self,
+        subscriptions: &mut [Subscription],
+        mut deliver: impl FnMut(&mut Self, &mut Subscription) -> Result<()>,
+    ) -> Result<()> {
+        // A busy source must not take every slot for its conversation. Only
+        // confirmed deliveries change the order, so idle bindings cost no slot.
+        subscriptions.sort_by_key(|s| s.last_delivery);
+        let mut sent = std::collections::HashSet::new();
+        for sub in subscriptions {
+            if sub.state != State::Listening || sent.contains(&sub.spec.conversation) {
+                continue;
+            }
+            let before = sub.last_delivery;
+            if let Err(e) = deliver(self, sub) {
+                self.suspend(sub, e)?;
+            }
+            if before != sub.last_delivery {
+                sent.insert(sub.spec.conversation.clone());
             }
         }
         Ok(())
@@ -755,6 +764,46 @@ mod tests {
         drop(file);
         assert!(!holds_lock(dir.path(), id));
     }
+    #[test]
+    fn a_busy_source_cannot_monopolize_one_conversation() {
+        let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
+        for (channel, conversation) in [("3", "a"), ("4", "a"), ("5", "b"), ("6", "a")] {
+            let spec = serde_json::from_value(
+                json!({"guild":"1","channel":channel,"conversation":conversation,
+                "config":{"version":1,"delivery":{"mode":"immediate"}}}),
+            )
+            .unwrap();
+            let s = runtime.catalog.grant(spec).unwrap();
+            runtime
+                .catalog
+                .control(&s.id, s.version, Control::Start, "synthetic")
+                .unwrap();
+        }
+        let mut sent = Vec::new();
+        for tick in 1..=4 {
+            let mut subs = runtime.catalog.list(None).unwrap();
+            runtime
+                .schedule(&mut subs, |rt, sub| {
+                    let channel = sub.spec.channel.to_string();
+                    if channel == "6" {
+                        return Ok(());
+                    }
+                    sent.push((tick, channel));
+                    sub.last_delivery = chrono::DateTime::from_timestamp(tick, 0);
+                    rt.catalog.save(sub)
+                })
+                .unwrap();
+        }
+        let channels = |other: bool| {
+            sent.iter()
+                .filter(|(_, id)| (id == "5") == other)
+                .map(|(_, id)| id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(channels(false), ["3", "4", "3", "4"]);
+        assert_eq!(channels(true), ["5", "5", "5", "5"]);
+    }
+
     #[test]
     fn stopping_discards_queued_gateway_events() {
         let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
