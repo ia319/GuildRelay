@@ -59,6 +59,30 @@ fn credential(name: &str) -> Result<keyring_core::Entry> {
     .map_err(|_| Error::Credential)
 }
 
+#[cfg(windows)]
+pub(crate) fn database_key() -> Result<Zeroizing<[u8; 32]>> {
+    let entry = credential("inbox-key")?;
+    match entry.get_secret() {
+        Ok(raw) => {
+            let raw = Zeroizing::new(raw);
+            Ok(Zeroizing::new(
+                raw.as_slice().try_into().map_err(|_| Error::Credential)?,
+            ))
+        }
+        Err(keyring_core::Error::NoEntry) => {
+            let key = random_key()?;
+            entry.set_secret(&*key).map_err(|_| Error::Credential)?;
+            Ok(key)
+        }
+        Err(_) => Err(Error::Credential),
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn database_key() -> Result<Zeroizing<[u8; 32]>> {
+    Err(Error::Credential)
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))

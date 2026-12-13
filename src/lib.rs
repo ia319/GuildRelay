@@ -7,4 +7,5 @@ pub mod discord;
 pub mod gateway;
 pub mod inbox;
 pub mod message;
+pub mod relay;
 pub mod storage;

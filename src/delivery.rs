@@ -146,16 +146,20 @@ pub fn prepare(
             return Ok(None);
         }
     }
-    let id = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(subscription, &revisions)).unwrap())
-    );
+    let id = receipt_id(subscription, &revisions);
     payload["delivery"]["id"] = json!(id);
     Ok(Some(Batch {
         receipt: Receipt { id, revisions },
         payload,
         action,
     }))
+}
+
+pub(crate) fn receipt_id(subscription: &str, revisions: &[(MessageKey, u64)]) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(subscription, revisions)).unwrap())
+    )
 }
 
 #[cfg(test)]

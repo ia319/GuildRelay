@@ -52,7 +52,7 @@ impl Binding<'_> {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 impl Store {

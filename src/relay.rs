@@ -1,0 +1,395 @@
+//! Local subscription catalog. Only protected user actions can commit a new grant.
+use crate::{
+    access::{self, Account},
+    config::Config,
+    delivery::{self, Receipt},
+    discord::Channel,
+    inbox::HostState,
+    message::Id,
+    storage::{self, Binding, Store},
+};
+use chrono::{DateTime, Utc};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    path::PathBuf,
+    time::SystemTime,
+};
+
+pub fn now() -> DateTime<Utc> {
+    SystemTime::now().into()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Access(#[from] access::Error),
+    #[error(transparent)]
+    Storage(#[from] storage::Error),
+    #[error("local database unavailable")]
+    Database(#[from] rusqlite::Error),
+    #[error("invalid request or subscription data")]
+    Record(#[from] serde_json::Error),
+    #[error("invalid configuration or data directory")]
+    File(#[from] std::io::Error),
+    #[error("unknown or unauthorized subscription")]
+    Denied,
+    #[error("subscription changed, reload before retrying")]
+    Conflict,
+    #[error("resolve the uncertain delivery before continuing")]
+    Uncertain,
+    #[error(transparent)]
+    Delivery(#[from] delivery::Failure),
+    #[error("invalid request")]
+    Invalid,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub guild: Id,
+    pub channel: Id,
+    pub conversation: String,
+    #[serde(default)]
+    pub task: String,
+    pub config: Config,
+}
+
+impl Spec {
+    pub fn validate(&self) -> Result<()> {
+        self.config.validate()?;
+        if self.conversation.trim().is_empty()
+            || self.task.len() > 4096
+            || self.conversation.len() > 200
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Stopped,
+    Listening,
+    Paused,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subscription {
+    pub id: String,
+    pub version: i64,
+    pub spec: Spec,
+    pub account: Id,
+    pub bot: Id,
+    pub state: State,
+    pub owner: Option<String>,
+    pub reason: Option<String>,
+    pub last_turn: Option<String>,
+    pub in_flight: Option<Receipt>,
+    pub last_delivery: Option<DateTime<Utc>>,
+    pub gap: bool,
+}
+
+impl Subscription {
+    pub fn source(&self) -> Channel {
+        Channel {
+            guild: self.spec.guild,
+            bot: self.bot,
+            channel: self.spec.channel,
+        }
+    }
+    pub fn binding(&self) -> Binding<'_> {
+        Binding {
+            host: "local",
+            conversation: &self.spec.conversation,
+            subscription: &self.id,
+            bot_id: self.bot,
+            guild_id: self.spec.guild,
+            channel_id: self.spec.channel,
+        }
+    }
+    pub fn block(&mut self, reason: &str) {
+        self.state = State::Blocked;
+        self.reason = Some(reason.into());
+        self.owner = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Start,
+    Pause,
+    Resume,
+    Stop,
+}
+
+/// Private per-user database. All mutations check the version read by the caller.
+pub struct Catalog {
+    pub store: Store,
+    pub user: Id,
+    pub bot: Id,
+}
+
+pub fn directory() -> Result<PathBuf> {
+    let path = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(access::Error::Credential)?
+        .join("guild-relay");
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+pub(crate) fn lock(name: &str) -> Result<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(directory()?.join(name))?;
+    Ok(file)
+}
+
+impl Catalog {
+    pub fn open(account: &Account) -> Result<Self> {
+        let guard = lock("database.lock")?;
+        guard.lock()?;
+        let key = access::database_key()?;
+        Self::new(
+            Store::open(&directory()?.join("state.db"), &key)?,
+            account.user,
+            account.bot,
+        )
+    }
+
+    pub fn in_memory(account: &Account) -> Result<Self> {
+        let key = access::random_key()?;
+        Self::new(
+            Store::open(std::path::Path::new(":memory:"), &key)?,
+            account.user,
+            account.bot,
+        )
+    }
+
+    fn new(store: Store, user: Id, bot: Id) -> Result<Self> {
+        store.db.execute_batch("CREATE TABLE IF NOT EXISTS bindings (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, bot TEXT NOT NULL, version INTEGER NOT NULL,
+            routing TEXT UNIQUE NOT NULL, data BLOB NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS source_position (id INTEGER PRIMARY KEY CHECK(id=1), n INTEGER NOT NULL) STRICT;
+        INSERT OR IGNORE INTO source_position VALUES(1,0);")?;
+        Ok(Self { store, user, bot })
+    }
+
+    pub fn next_position(&self) -> Result<std::num::NonZeroU64> {
+        let n: i64 = self.store.db.query_row(
+            "UPDATE source_position SET n=n+1 WHERE id=1 RETURNING n",
+            [],
+            |r| r.get(0),
+        )?;
+        u64::try_from(n)
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
+            .ok_or(Error::Invalid)
+    }
+
+    pub fn list(&self, conversation: Option<&str>) -> Result<Vec<Subscription>> {
+        let mut stmt = self
+            .store
+            .db
+            .prepare("SELECT data FROM bindings WHERE user_id=?1 AND bot=?2 ORDER BY rowid")?;
+        let mut rows = stmt.query(params![self.user.to_string(), self.bot.to_string()])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let sub: Subscription = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+            if conversation.is_none_or(|id| sub.spec.conversation == id) {
+                result.push(sub);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Subscription> {
+        let bytes: Vec<u8> = self
+            .store
+            .db
+            .query_row(
+                "SELECT data FROM bindings WHERE id=?1 AND user_id=?2 AND bot=?3",
+                params![id, self.user.to_string(), self.bot.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Denied)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// The caller must obtain local approval and validate the authorized source first.
+    pub fn grant(&self, spec: Spec) -> Result<Subscription> {
+        spec.validate()?;
+        let routing = serde_json::to_string(&(
+            self.user,
+            self.bot,
+            spec.guild,
+            spec.channel,
+            &spec.conversation,
+        ))?;
+        let id = format!(
+            "{:032x}",
+            u128::from_le_bytes(access::random_key()?[..16].try_into().unwrap())
+        );
+        let sub = Subscription {
+            id,
+            version: 1,
+            spec,
+            account: self.user,
+            bot: self.bot,
+            state: State::Stopped,
+            owner: None,
+            reason: None,
+            last_turn: None,
+            in_flight: None,
+            last_delivery: None,
+            gap: false,
+        };
+        let created = self.store.db.execute(
+            "INSERT INTO bindings VALUES(?1,?2,?3,1,?4,?5) ON CONFLICT(routing) DO NOTHING",
+            params![
+                sub.id,
+                self.user.to_string(),
+                self.bot.to_string(),
+                routing,
+                serde_json::to_vec(&sub)?
+            ],
+        )?;
+        if created == 0 {
+            return Err(Error::Conflict);
+        }
+        Ok(sub)
+    }
+
+    pub(crate) fn save(&self, sub: &mut Subscription) -> Result<()> {
+        let old = sub.version;
+        sub.version += 1;
+        if self.store.db.execute("UPDATE bindings SET data=?1,version=?2 WHERE id=?3 AND user_id=?4 AND bot=?5 AND version=?6",
+            params![serde_json::to_vec(sub)?,sub.version,sub.id,self.user.to_string(),self.bot.to_string(),old])?==0 {
+            sub.version=old;
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    pub fn control(
+        &self,
+        id: &str,
+        version: i64,
+        operation: Control,
+        owner: &str,
+    ) -> Result<Subscription> {
+        let mut sub = self.get(id)?;
+        if version != sub.version {
+            return Err(Error::Conflict);
+        }
+        match operation {
+            Control::Start | Control::Resume => {
+                if sub.in_flight.is_some() {
+                    return Err(Error::Uncertain);
+                }
+                if sub.state == State::Listening {
+                    return Ok(sub);
+                }
+                if owner.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                sub.state = State::Listening;
+                sub.owner = Some(owner.into());
+                sub.reason = None;
+            }
+            Control::Pause | Control::Stop => {
+                sub.state = if operation == Control::Pause {
+                    State::Paused
+                } else {
+                    State::Stopped
+                };
+                sub.owner = None;
+                sub.last_turn = None;
+            }
+        }
+        self.save(&mut sub)?;
+        Ok(sub)
+    }
+
+    pub fn read(&self, sub: &Subscription) -> Result<Value> {
+        let entries = self.store.pending(
+            &sub.binding(),
+            sub.spec.config.delivery.max_messages_per_batch.get(),
+        )?;
+        Ok(
+            match delivery::prepare(
+                &sub.id,
+                &entries,
+                &sub.spec.config,
+                HostState::Idle,
+                now(),
+                "",
+                true,
+            )? {
+                Some(batch) => json!({"batch":batch.payload,"receipt":batch.receipt}),
+                None => json!({"batch":null}),
+            },
+        )
+    }
+
+    pub fn acknowledge(&mut self, sub: &Subscription, receipt: &Receipt) -> Result<()> {
+        let expected = delivery::receipt_id(&sub.id, &receipt.revisions);
+        if expected != receipt.id {
+            return Err(Error::Denied);
+        }
+        for (key, revision) in &receipt.revisions {
+            self.store.acknowledge(&sub.binding(), *key, *revision)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::Observation;
+    #[test]
+    fn a_stale_request_cannot_restart_a_stopped_binding() {
+        let obs:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},"position":1,"received_at":"2026-01-01T00:00:00Z","change":{"type":"message.delete"}})).unwrap();
+        let store = Store::open(std::path::Path::new(":memory:"), &[42; 32]).unwrap();
+        let catalog = Catalog::new(store, obs.key.bot_id, obs.key.bot_id).unwrap();
+        let spec = Spec {
+            guild: obs.key.guild_id,
+            channel: obs.key.channel_id,
+            conversation: "a".into(),
+            task: String::new(),
+            config: Config::parse("version=1").unwrap(),
+        };
+        let sub = catalog.grant(spec.clone()).unwrap();
+        assert!(matches!(catalog.grant(spec), Err(Error::Conflict)));
+        let live = catalog
+            .control(&sub.id, 1, Control::Start, "owner")
+            .unwrap();
+        let again = catalog
+            .control(&sub.id, live.version, Control::Start, "other")
+            .unwrap();
+        assert_eq!(again.owner, live.owner);
+        catalog
+            .control(&sub.id, live.version, Control::Stop, "owner")
+            .unwrap();
+        assert!(matches!(
+            catalog.control(&sub.id, live.version, Control::Resume, "owner"),
+            Err(Error::Conflict)
+        ));
+        assert!(catalog.list(Some("b")).unwrap().is_empty());
+    }
+}
