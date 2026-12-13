@@ -28,7 +28,10 @@ with zipfile.ZipFile(archive) as package:
         text = raw.decode("utf-8")
         assert not text.startswith("\ufeff") and "\r" not in text
         if name.endswith(".json"):
-            json.loads(text)
+            value = json.loads(text)
+            assert isinstance(value, dict)
+            if "/schemas/" in name:
+                assert value["type"] == "object" and value["properties"] and value["required"]
 
 manifest = json.loads((market / plugin / "mcp.json").read_text(encoding="utf-8"))
 server = manifest["mcpServers"]["guild-relay"]

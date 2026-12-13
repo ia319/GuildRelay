@@ -25,7 +25,10 @@ try {
     foreach ($kind in @('observation','subscription')) {
         $schema = (& $binary schema $kind) -join "`n"
         if ($LASTEXITCODE) { throw "Failed to generate $kind schema." }
-        $null = ConvertFrom-Json -InputObject $schema -AsHashtable
+        $parsed = ConvertFrom-Json -InputObject $schema -AsHashtable -NoEnumerate
+        if ($parsed -isnot [System.Collections.IDictionary] -or $parsed['type'] -ne 'object') {
+            throw "Expected an object schema for $kind."
+        }
         [System.IO.File]::WriteAllText((Join-Path $schemas "$kind.json"), $schema + "`n", $utf8)
     }
     $launcher = '@start "" /b "%~dp0plugins\guild-relay\bin\guild-relay.exe" panel'
