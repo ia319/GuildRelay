@@ -31,7 +31,8 @@ const bridge = (() => {
     if (packet?.jsonrpc !== "2.0") return;
     if (packet.method) {
       if (origin !== undefined && packet.method === "ui/notifications/host-context-changed") theme(packet.params);
-      if (origin !== undefined && packet.method === "ui/resource-teardown") send({id: packet.id, result: {}});
+      if (origin !== undefined && packet.id !== undefined &&
+          ["ping", "ui/resource-teardown"].includes(packet.method)) send({id: packet.id, result: {}});
       return;
     }
     const pending = waiting.get(packet.id);

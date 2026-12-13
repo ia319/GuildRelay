@@ -296,6 +296,7 @@ fn tool() -> Value {
 #[derive(Default)]
 pub struct McpSession {
     panel: crate::panel::Panel,
+    batches: bool,
 }
 
 impl McpSession {
@@ -375,6 +376,33 @@ impl McpSession {
         caller: &Caller,
         packet: Value,
     ) -> Option<Value> {
+        // Only the March 2025 revision negotiated JSON-RPC batch messages.
+        if let Value::Array(messages) = packet {
+            if !self.batches || messages.is_empty() {
+                return Some(
+                    json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid batch"}}),
+                );
+            }
+            let replies: Vec<_> = messages
+                .into_iter()
+                .filter_map(|item| self.dispatch(runtime, caller, item))
+                .collect();
+            return (!replies.is_empty()).then_some(Value::Array(replies));
+        }
+        self.dispatch(runtime, caller, packet)
+    }
+
+    fn dispatch(
+        &mut self,
+        runtime: &mut Option<Runtime>,
+        caller: &Caller,
+        packet: Value,
+    ) -> Option<Value> {
+        if !packet["method"].is_string() {
+            return Some(
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}),
+            );
+        }
         let id = packet.get("id")?;
         let params = &packet["params"];
         let result = match packet["method"].as_str() {
@@ -386,6 +414,7 @@ impl McpSession {
                         ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"].contains(v)
                     })
                     .unwrap_or("2025-11-25");
+                self.batches = version == "2025-03-26";
                 json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{}},
                 "serverInfo":{"name":"guild-relay","version":env!("CARGO_PKG_VERSION")}})
             }

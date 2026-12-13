@@ -135,6 +135,10 @@ def embedded(page):
       window.state = {status:"ok",bot:"Sample",subscriptions:[],connection:"configured"};
       window.addEventListener("message", e => {
         const {id, method, params} = e.data;
+        if (id === "probe" && !method) {
+          window.probe = e.data.result;
+          return;
+        }
         if (!id) return;
         let result;
         if (method === "ui/initialize") {
@@ -156,6 +160,10 @@ def embedded(page):
     assert frame.evaluate("document.documentElement.style.colorScheme") == "dark"
     assert frame.locator("#account").is_hidden()
     assert page.evaluate("commands") == ["status"]
+    page.evaluate("""document.querySelector('iframe').contentWindow.postMessage(
+      {jsonrpc:'2.0',id:'probe',method:'ping'},'*')""")
+    page.wait_for_function("window.probe !== undefined")
+    assert page.evaluate("window.probe") == {}
     frame.get_by_role("button", name="Open locally").click()
     frame.wait_for_selector("text=Continue in the local window.")
     assert page.evaluate("commands") == ["status", "open_local"]

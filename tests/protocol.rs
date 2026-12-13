@@ -85,6 +85,38 @@ fn embedded_discovery_never_exposes_credential_entry() {
 }
 
 #[test]
+fn batches_are_scoped_to_the_negotiated_revision() {
+    let batch = json!([{"id":2,"method":"tools/list"},{"method":"notifications/initialized"},
+        {"id":3,"method":"resources/list"},[]]);
+    let replies = send(
+        "mcp",
+        &[
+            json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+            batch.clone(),
+            json!([{"method":"notifications/initialized"}]),
+            json!([]),
+        ],
+    );
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[1].as_array().unwrap().len(), 3);
+    assert_eq!(replies[1][0]["result"]["tools"][0]["name"], "guild_relay");
+    assert_eq!(
+        replies[1][1]["result"]["resources"][0]["uri"],
+        "ui://guild-relay/panel.html"
+    );
+    assert_eq!(replies[1][2]["error"]["code"], -32600);
+    assert_eq!(replies[2]["error"]["code"], -32600);
+    let current = send(
+        "mcp",
+        &[
+            json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            batch,
+        ],
+    );
+    assert_eq!(current[1]["error"]["code"], -32600);
+}
+
+#[test]
 fn headless_tools_only_host_returns_actionable_fallback() {
     let replies = send(
         "mcp",
