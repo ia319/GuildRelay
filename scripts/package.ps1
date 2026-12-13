@@ -50,6 +50,8 @@ Use the guild_relay MCP tool. Call status first. Keep the returned subscription 
 For a request to start, pause, resume, or stop, act on the specified binding or the unique match.
 If multiple bindings match, ask which one. Never guess another conversation or grant access.
 For a new binding, preview the exact source, task and destination. Apply only to the trusted current conversation.
+Use link for a Discord channel, thread or message URL with defaults. For custom settings, use spec with conversation set to current.
+Preview resolves the draft without connecting. The local approval window checks Discord access.
 For needs_user_action, explain the reason. Keep the request_id and use status or cancel with that ID.
 Only on an explicit request to open the panel, use guild_relay_panel or open_local for protected approval.
 Never retry a denied action by switching views. After approval, start only if the user requested monitoring.
