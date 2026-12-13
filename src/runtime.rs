@@ -99,6 +99,30 @@ impl Runtime {
         Ok(subs)
     }
 
+    fn public_topic(
+        &mut self,
+        guild: Id,
+        channel: Id,
+        fetch: fn(&Account, &str) -> access::Result<Value>,
+    ) -> Result<&crate::routing::Topic> {
+        use std::collections::hash_map::Entry;
+        let topic = match self.topics.entry(channel) {
+            Entry::Occupied(cached) => cached.into_mut(),
+            Entry::Vacant(slot) => {
+                let t: crate::routing::Topic =
+                    serde_json::from_value(fetch(&self.account, &format!("channels/{channel}"))?)?;
+                if t.id != channel || !t.public() || t.guild_id != guild {
+                    return Err(Error::Denied);
+                }
+                slot.insert(t)
+            }
+        };
+        if topic.guild_id != guild || !topic.public() {
+            return Err(Error::Denied);
+        }
+        Ok(topic)
+    }
+
     pub(crate) fn allowed(&mut self, guild: Id, channel: Id) -> Result<Accessible> {
         if self
             .permissions
@@ -111,18 +135,7 @@ impl Runtime {
         if let Some(c) = self.permissions[&guild].1.iter().find(|c| c.id == channel) {
             return Ok(c.clone());
         }
-        if !self.topics.contains_key(&channel) {
-            let topic: crate::routing::Topic =
-                serde_json::from_value(self.account.bot_get(&format!("channels/{channel}"))?)?;
-            if topic.id != channel || !topic.public() || topic.guild_id != guild {
-                return Err(Error::Denied);
-            }
-            self.topics.insert(channel, topic);
-        }
-        let t = &self.topics[&channel];
-        if !t.public() || t.guild_id != guild {
-            return Err(Error::Denied);
-        }
+        let t = self.public_topic(guild, channel, Account::bot_get)?.clone();
         let parent = self.permissions[&guild]
             .1
             .iter()
@@ -351,6 +364,11 @@ impl Runtime {
                     self.permissions.clear();
                     self.topics.clear();
                 }
+                Ok(Event::Resumed) => {
+                    // A resumed session replays missed events without another guild snapshot.
+                    stream.ready = true;
+                    self.permissions.clear();
+                }
                 Ok(Event::Reconnecting) => {
                     stream.ready = false;
                 }
@@ -432,6 +450,19 @@ impl Runtime {
                     };
                     let mut selected = std::collections::BTreeMap::<usize, Vec<Id>>::new();
                     for id in ids {
+                        // A forum starter and its thread have the same ID, even when
+                        // MESSAGE_CREATE is the first event the bot receives.
+                        if kind == "MESSAGE_CREATE"
+                            && channel == id
+                            && !self.resolve_starter(
+                                &mut subscriptions,
+                                guild,
+                                channel,
+                                Account::bot_get,
+                            )?
+                        {
+                            continue;
+                        }
                         for i in crate::routing::targets(
                             &subscriptions,
                             guild,
@@ -483,6 +514,40 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// Resolve metadata without fetching or replaying the first message body.
+    fn resolve_starter(
+        &mut self,
+        subscriptions: &mut [Subscription],
+        guild: Id,
+        channel: Id,
+        fetch: fn(&Account, &str) -> access::Result<Value>,
+    ) -> Result<bool> {
+        let interested = |s: &Subscription| {
+            s.state == State::Listening
+                && s.spec.guild == guild
+                && (s.spec.channel == channel || s.spec.config.scope.include_public_threads)
+        };
+        if !subscriptions.iter().any(interested) {
+            return Ok(false);
+        }
+        match self.public_topic(guild, channel, fetch) {
+            Ok(_) => Ok(true),
+            Err(Error::Denied | Error::Access(access::Error::Access)) => Ok(false),
+            Err(_) => {
+                // The parent is unknown on lookup failure. Keep sibling listeners
+                // alive and report the potential gap instead of guessing a route.
+                for sub in subscriptions.iter_mut().filter(|s| interested(s) && !s.gap) {
+                    sub.gap = true;
+                    match self.catalog.save(sub) {
+                        Ok(()) | Err(Error::Conflict) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(false)
+            }
+        }
     }
 
     fn suspend(&mut self, sub: &mut Subscription, error: Error) -> Result<()> {
@@ -643,6 +708,80 @@ mod tests {
         drop(file);
         assert!(!holds_lock(dir.path(), id));
     }
+    #[test]
+    fn a_forum_starter_can_precede_thread_creation() {
+        let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec = serde_json::from_value(json!({
+            "guild":"7","channel":"8","conversation":"a","selection":{"posts":"first","post_owner":"9","tags":["10"]},
+            "config":{"version":1}
+        })).unwrap();
+        let guild = spec.guild;
+        let channel = "11".to_owned().try_into().unwrap();
+        runtime.permissions.insert(
+            guild,
+            (
+                Instant::now(),
+                vec![Accessible {
+                    id: spec.channel,
+                    name: "Forum".into(),
+                    kind: 15,
+                    history: false,
+                }],
+            ),
+        );
+        let saved = runtime.grant(spec).unwrap();
+        let mut subs = [runtime
+            .catalog
+            .control(&saved.id, 1, Control::Start, "synthetic")
+            .unwrap()];
+        assert!(
+            !runtime
+                .resolve_starter(&mut subs, guild, channel, |_, _| Ok(json!({
+                    "id":"11","guild_id":"7","parent_id":"8","name":"Private","type":12
+                })))
+                .unwrap()
+        );
+        assert!(!runtime.topics.contains_key(&channel));
+        assert!(
+            runtime
+                .resolve_starter(&mut subs, guild, channel, |_, path| {
+                    assert_eq!(path, "channels/11");
+                    Ok(
+                        json!({"id":"11","guild_id":"7","parent_id":"8","name":"Post","type":11,
+                "owner_id":"9","applied_tags":["10"]}),
+                    )
+                })
+                .unwrap()
+        );
+        assert_eq!(
+            crate::routing::targets(&subs, guild, channel, channel, runtime.topics.get(&channel)),
+            [0]
+        );
+        let raw = json!({"id":"11","channel_id":"11","guild_id":"7","content":"first","author":{"id":"9"},
+            "timestamp":"2026-01-01T00:00:00Z","attachments":[],"mentions":[],"embeds":[]});
+        for _ in 0..2 {
+            assert!(
+                runtime
+                    .resolve_starter(&mut subs, guild, channel, |_, _| panic!("cached metadata"))
+                    .unwrap()
+            );
+            runtime
+                .accept(&subs[0], "MESSAGE_CREATE", &raw, |_, _| {
+                    panic!("no backfill")
+                })
+                .unwrap();
+        }
+        assert_eq!(runtime.catalog.count(&subs[0]).unwrap(), 1);
+        let other = "12".to_string().try_into().unwrap();
+        assert!(
+            !runtime
+                .resolve_starter(&mut subs, guild, other, |_, _| Err(access::Error::Network))
+                .unwrap()
+        );
+        assert!(subs[0].gap);
+        assert_eq!(subs[0].state, State::Listening);
+    }
+
     #[test]
     fn edits_cannot_redirect_or_overwrite_live_grants() {
         let mut r = Runtime::open(Account::synthetic(), true).unwrap();

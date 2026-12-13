@@ -20,6 +20,7 @@ type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 pub enum Event {
     Dispatch { kind: String, data: Value },
     Ready,
+    Resumed,
     Reconnecting,
     Gap,
     Stopped(&'static str),
@@ -188,7 +189,7 @@ fn dispatch(
             state.resume = Some((id.to_owned(), url.to_owned()));
             Event::Ready
         }
-        "RESUMED" => Event::Ready,
+        "RESUMED" => Event::Resumed,
         _ => Event::Dispatch { kind, data },
     };
     // Never advance the resume cursor past an event the owner could not accept.
@@ -297,6 +298,8 @@ mod tests {
         assert!(dispatch(&mut state, &tx, packet).is_ok());
         assert_eq!(state.seq, Some(1));
         assert!(matches!(rx.recv(), Ok(Event::Ready)));
+        assert!(dispatch(&mut state, &tx, json!({"s":2,"t":"RESUMED","d":{}})).is_ok());
+        assert!(matches!(rx.recv(), Ok(Event::Resumed)));
     }
 
     #[test]
