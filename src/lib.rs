@@ -10,6 +10,7 @@ pub mod gateway;
 pub mod history;
 pub mod inbox;
 pub mod message;
+mod panel;
 pub mod relay;
 pub mod routing;
 pub mod runtime;

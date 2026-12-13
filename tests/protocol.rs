@@ -7,6 +7,7 @@ fn send(mode: &str, messages: &[Value]) -> Vec<Value> {
         .arg(mode)
         .env_remove("CODEX_THREAD_ID")
         .env_remove("GUILD_RELAY_READER")
+        .env("GUILD_RELAY_HEADLESS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -40,4 +41,55 @@ fn mcp_handshake_is_quiet_and_identity_cannot_be_forged() {
     let cli = send("stdio", &[json!({"op":"status"})]);
     assert_eq!(replies[2]["result"]["structuredContent"], cli[0]);
     assert_eq!(cli[0]["reason"], "missing_host_identity");
+}
+
+#[test]
+fn embedded_discovery_never_exposes_credential_entry() {
+    let replies = send(
+        "mcp",
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+            json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ui://guild-relay/panel.html"}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"guild_relay_panel"}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"ui://guild-relay/credentials.html"}}),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"guild_relay","arguments":{"op":"open_local"}}}),
+        ],
+    );
+    let tool = &replies[1]["result"]["tools"][1];
+    assert_eq!(
+        tool["_meta"]["ui"]["resourceUri"],
+        replies[2]["result"]["resources"][0]["uri"]
+    );
+    let page = replies[3]["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(page.contains("ui/initialize") && page.contains("tools/call"));
+    assert!(!page.contains("window.ipc") && !page.contains("type=\"password\""));
+    assert_eq!(
+        replies[4]["result"]["structuredContent"]["view"],
+        "embedded"
+    );
+    assert_eq!(replies[5]["error"]["code"], -32002);
+    assert_eq!(
+        replies[6]["result"]["structuredContent"]["reason"],
+        "headless_host"
+    );
+}
+
+#[test]
+fn headless_tools_only_host_returns_actionable_fallback() {
+    let replies = send(
+        "mcp",
+        &[
+            json!({"id":1,"method":"tools/list"}),
+            json!({"id":2,"method":"tools/call","params":{"name":"guild_relay_panel"}}),
+        ],
+    );
+    assert!(replies[0]["result"]["tools"][1].get("_meta").is_none());
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["reason"],
+        "headless_host"
+    );
 }

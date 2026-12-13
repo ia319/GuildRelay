@@ -50,13 +50,18 @@ function show(title, ...children) {
 async function request(op, fields = {}) {
   const response = await bridge.send({ op, ...fields });
   if (response.status === "error" || (op !== "status" && response.status === "needs_user_action")) {
-    throw new Error(response.reason || "Request failed. Refresh and try again.");
+    throw new Error(response.next_action || response.reason || "Request failed. Refresh and try again.");
   }
   return response;
 }
 
 async function connect() {
   sheet.close();
+  if (!bridge.local) {
+    const result = await request("open_local");
+    notice(result.window === "already_open" ? "Check the existing local window." : "Continue in the local window.");
+    return;
+  }
   notice("Use the local credential window, then complete authorization in your browser.");
   const response = await request("connect");
   notice(response.status === "cancelled" ? "Connection cancelled." : "Connection updated. Monitoring is off.");
@@ -159,7 +164,8 @@ function render(rows) {
   const list = el("list");
   const controls = el("controls");
   controls.replaceChildren();
-  if (bridge.local) controls.append(button("New subscription", () => edit(), "primary"));
+  controls.append(bridge.local ? button("New subscription", () => edit(), "primary")
+    : button("Open locally", connect, "primary"));
   list.replaceChildren();
   if (!rows.length) {
     list.append(node("p", "No subscriptions yet.", "surface empty"));
@@ -220,15 +226,19 @@ async function refresh() {
     el("privacy").hidden = ready;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
-    el("account").hidden = !ready;
+    el("account").hidden = !ready || !bridge.local;
     el("connection").dataset.state = ready ? data.connection : "offline";
-    el("connection").textContent = ready ? data.bot + " · " + data.connection : "Disconnected";
-    el("lifetime").textContent = ready ? "Closing this window stops listeners started here." : "";
+    el("connection").textContent = ready ? data.bot + " · " + data.connection :
+      data.reason === "missing_host_identity" ? "No conversation selected" : "Disconnected";
+    el("lifetime").textContent = ready ? (bridge.local ? "Closing this window stops listeners started here."
+      : "Listeners started here stop when the host session ends. Closing this view leaves the host running.") : "";
     if (JSON.stringify(snapshot) !== JSON.stringify(data)) {
       snapshot = data;
       render(data.subscriptions || []);
     }
   } catch (error) {
+    el("connection").dataset.state = "offline";
+    el("connection").textContent = "Unavailable";
     notice(error.message);
   } finally {
     refreshing = false;
@@ -236,6 +246,7 @@ async function refresh() {
 }
 
 el("close").onclick = () => sheet.close();
+if (!bridge.local) el("connectLabel").textContent = "Open locally";
 action(el("account"), settings);
 action(el("connect"), connect);
 for (const help of document.querySelectorAll("[data-help]")) {

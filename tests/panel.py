@@ -14,7 +14,7 @@ def document(bridge):
     return (asset("index.html")
             .replace("/* styles */", asset("styles.css"))
             .replace("/* bridge */", asset(f"bridges/{bridge}.js"))
-            .replace("/* editor */", asset("editor.js"))
+            .replace("/* editor */", asset("editor.js") if bridge == "webview" else "")
             .replace("/* app */", asset("app.js")))
 
 
@@ -110,6 +110,37 @@ def local(page):
     fits(page)
 
 
+def embedded(page):
+    page.set_content("<iframe style='width:100%;height:650px;border:0'></iframe>")
+    page.evaluate("""() => {
+      window.commands = [];
+      window.addEventListener("message", e => {
+        const {id, method, params} = e.data;
+        if (!id) return;
+        let result;
+        if (method === "ui/initialize") {
+          result = {protocolVersion:params.protocolVersion, hostContext:{theme:"dark"}};
+        } else if (method === "tools/call") {
+          commands.push(params.arguments.op);
+          result = {structuredContent: params.arguments.op === "status"
+            ? {status:"ok",bot:"Sample",subscriptions:[],connection:"configured"}
+            : {status:"ok",window:"opening"}};
+        }
+        e.source.postMessage({jsonrpc:"2.0",id,result},"*");
+      });
+    }""")
+    frame = page.frames[1]
+    frame.set_content(document("mcp-apps"))
+    frame.wait_for_selector("#controls button")
+    assert frame.evaluate("document.documentElement.style.colorScheme") == "dark"
+    assert frame.locator("#account").is_hidden()
+    assert page.evaluate("commands") == ["status"]
+    frame.get_by_role("button", name="Open locally").click()
+    frame.wait_for_selector("text=Continue in the local window.")
+    assert page.evaluate("commands") == ["status", "open_local"]
+    fits(frame)
+
+
 def credentials(page):
     page.evaluate("window.ipc = {postMessage: s => window.captured = JSON.parse(s)}")
     page.set_content(asset("credentials.html").replace("/* styles */", asset("styles.css")))
@@ -125,7 +156,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("GUILD_RELAY_TEST_BROWSER"))
         for width, theme in [(320, "dark"), (940, "light")]:
-            for scenario in (local, credentials):
+            for scenario in (local, credentials, embedded):
                 page = browser.new_page(viewport={"width": width, "height": 720}, color_scheme=theme)
                 page.set_default_timeout(4000)
                 page.on("pageerror", lambda error: errors.append(str(error)))
