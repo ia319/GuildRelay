@@ -27,6 +27,7 @@ pub struct Filter {
     pub exclude_sources: Vec<Sender>,
     pub include_keywords: Vec<String>,
     pub exclude_keywords: Vec<String>,
+    pub include_attachment_types: Vec<String>,
 }
 
 impl Filter {
@@ -39,7 +40,19 @@ impl Filter {
             Author::Webhook { webhook_id } => (Sender::Webhook, webhook_id),
         };
         let contains = |keyword: &String| message.content.contains(keyword);
+        let file_matches = self.include_attachment_types.is_empty()
+            || message.attachments.iter().any(|a| {
+                a.content_type.as_ref().is_some_and(|mime| {
+                    self.include_attachment_types.iter().any(|pattern| {
+                        pattern.strip_suffix("/*").map_or(mime == pattern, |group| {
+                            mime.split_once('/')
+                                .is_some_and(|(prefix, _)| prefix == group)
+                        })
+                    })
+                })
+            });
         !self.exclude_author_ids.contains(&id)
+            && file_matches
             && !self.exclude_sources.contains(&source)
             && !self.exclude_keywords.iter().any(contains)
             && (self.include_author_ids.is_empty() || self.include_author_ids.contains(&id))
@@ -224,6 +237,7 @@ impl Config {
                 .include_keywords
                 .iter()
                 .chain(&filter.exclude_keywords)
+                .chain(&filter.include_attachment_types)
                 .any(|word| word.trim().is_empty())
             {
                 return Err(invalid("filter keywords cannot be blank"));

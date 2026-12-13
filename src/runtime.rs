@@ -29,6 +29,7 @@ pub struct Runtime {
     guard: Option<tempfile::NamedTempFile>,
     stream: Option<Stream>,
     permissions: HashMap<Id, (Instant, Vec<Accessible>)>,
+    pub(crate) topics: HashMap<Id, crate::routing::Topic>,
     next_delivery: Instant,
 }
 
@@ -69,6 +70,7 @@ impl Runtime {
             guard: None,
             stream: None,
             permissions: HashMap::new(),
+            topics: HashMap::new(),
             next_delivery: Instant::now(),
         })
     }
@@ -87,7 +89,7 @@ impl Runtime {
         Ok(subs)
     }
 
-    fn allowed(&mut self, guild: Id, channel: Id) -> Result<Accessible> {
+    pub(crate) fn allowed(&mut self, guild: Id, channel: Id) -> Result<Accessible> {
         if self
             .permissions
             .get(&guild)
@@ -96,21 +98,76 @@ impl Runtime {
             let channels = self.account.channels(guild)?;
             self.permissions.insert(guild, (Instant::now(), channels));
         }
-        self.permissions[&guild]
+        if let Some(c) = self.permissions[&guild].1.iter().find(|c| c.id == channel) {
+            return Ok(c.clone());
+        }
+        if !self.topics.contains_key(&channel) {
+            let topic: crate::routing::Topic =
+                serde_json::from_value(self.account.bot_get(&format!("channels/{channel}"))?)?;
+            if topic.id != channel || !topic.public() || topic.guild_id != guild {
+                return Err(Error::Denied);
+            }
+            self.topics.insert(channel, topic);
+        }
+        let t = &self.topics[&channel];
+        if !t.public() || t.guild_id != guild {
+            return Err(Error::Denied);
+        }
+        let parent = self.permissions[&guild]
             .1
             .iter()
-            .find(|c| c.id == channel)
-            .cloned()
-            .ok_or(Error::Access(access::Error::Access))
+            .find(|c| c.id == t.parent_id)
+            .ok_or(Error::Access(access::Error::Access))?;
+        Ok(Accessible {
+            id: channel,
+            name: t.name.clone(),
+            history: parent.history,
+            kind: t.kind.into(),
+        })
     }
 
     pub fn grant(&mut self, spec: Spec) -> Result<Subscription> {
         spec.validate()?;
         let source = self.allowed(spec.guild, spec.channel)?;
-        if !matches!(source.kind, 0 | 5) {
+        if !matches!(source.kind, 0 | 5 | 10 | 11 | 15 | 16) {
             return Err(Error::Invalid);
         }
-        self.catalog.grant(spec)
+        let baseline = if let Some(id) = spec.selection.message {
+            if !source.history {
+                return Err(Error::Denied);
+            }
+            let mut message = self
+                .account
+                .bot_get(&format!("channels/{}/messages/{id}", spec.channel))?;
+            if message["id"] != id.to_string()
+                || !spec
+                    .selection
+                    .accepts(self.topics.get(&spec.channel), &message)
+            {
+                return Err(Error::Denied);
+            }
+            spec.selection.project(&mut message);
+            Some(message)
+        } else {
+            None
+        };
+        let sub = self.catalog.grant(spec)?;
+        if let Some(message) = baseline {
+            let events = sub
+                .source()
+                .observations(
+                    "MESSAGE_CREATE",
+                    &message,
+                    self.catalog.next_position()?,
+                    now(),
+                )
+                .map_err(|_| Error::Invalid)?;
+            let binding = sub.binding();
+            self.catalog
+                .store
+                .ingest(events.into_iter().map(|e| (&binding, &sub.spec.config, e)))?;
+        }
+        Ok(sub)
     }
 
     pub fn control(&mut self, id: &str, version: i64, op: Control) -> Result<Subscription> {
@@ -166,10 +223,9 @@ impl Runtime {
             return Ok(());
         }
         let mut subscriptions = self.list(None)?;
-        subscriptions.retain(|s| s.state == State::Listening);
         if !subscriptions
             .iter()
-            .any(|s| s.owner.as_ref() == Some(&self.owner))
+            .any(|s| s.state == State::Listening && s.owner.as_ref() == Some(&self.owner))
         {
             self.stream = None;
             self.guard = None;
@@ -195,18 +251,25 @@ impl Runtime {
                 Ok(Event::Ready) => {
                     stream.ready = true;
                     self.permissions.clear();
+                    self.topics.clear();
                 }
                 Ok(Event::Reconnecting) => {
                     stream.ready = false;
                 }
                 Ok(Event::Gap) => {
-                    for s in &mut subscriptions {
+                    for s in subscriptions
+                        .iter_mut()
+                        .filter(|s| s.state == State::Listening)
+                    {
                         s.gap = true;
                         self.catalog.save(s)?;
                     }
                 }
                 Ok(Event::Stopped(reason)) => {
-                    for sub in &mut subscriptions {
+                    for sub in subscriptions
+                        .iter_mut()
+                        .filter(|s| s.state == State::Listening)
+                    {
                         sub.block(reason);
                         self.catalog.save(sub)?;
                     }
@@ -214,6 +277,36 @@ impl Runtime {
                     return Ok(());
                 }
                 Ok(Event::Dispatch { kind, data }) => {
+                    if matches!(kind.as_str(), "GUILD_CREATE" | "THREAD_LIST_SYNC")
+                        && let Some(threads) = data["threads"].as_array()
+                    {
+                        for thread in threads {
+                            if let Ok(t) =
+                                serde_json::from_value::<crate::routing::Topic>(thread.clone())
+                                && t.public()
+                            {
+                                self.topics.insert(t.id, t);
+                            }
+                        }
+                    }
+                    if matches!(kind.as_str(), "THREAD_CREATE" | "THREAD_UPDATE")
+                        && let Ok(t) = serde_json::from_value::<crate::routing::Topic>(data.clone())
+                        && t.public()
+                    {
+                        self.topics.insert(t.id, t);
+                    }
+                    if matches!(kind.as_str(), "THREAD_DELETE" | "CHANNEL_DELETE")
+                        && let Ok(id) = serde_json::from_value::<Id>(data["id"].clone())
+                    {
+                        self.topics.remove(&id);
+                        for sub in &mut subscriptions {
+                            if sub.spec.channel == id {
+                                self.suspend(sub, Error::Access(access::Error::Access))?;
+                            } else {
+                                self.catalog.store.forget(&sub.at(id))?;
+                            }
+                        }
+                    }
                     if matches!(
                         kind.as_str(),
                         "CHANNEL_UPDATE"
@@ -232,12 +325,32 @@ impl Runtime {
                     let (Some(guild), Some(channel)) = (key("guild_id"), key("channel_id")) else {
                         continue;
                     };
-                    for sub in &mut subscriptions {
-                        if sub.spec.guild != guild || sub.spec.channel != channel {
-                            continue;
+                    let ids: Vec<Id> = if kind == "MESSAGE_DELETE_BULK" {
+                        serde_json::from_value(data["ids"].clone())?
+                    } else if let Some(id) = key("id") {
+                        vec![id]
+                    } else {
+                        continue;
+                    };
+                    let mut selected = std::collections::BTreeMap::<usize, Vec<Id>>::new();
+                    for id in ids {
+                        for i in crate::routing::targets(
+                            &subscriptions,
+                            guild,
+                            channel,
+                            id,
+                            self.topics.get(&channel),
+                        ) {
+                            selected.entry(i).or_default().push(id);
                         }
-                        if let Err(e) = self.accept(sub, &kind, &data) {
-                            self.suspend(sub, e)?;
+                    }
+                    for (i, ids) in selected {
+                        let mut raw = data.clone();
+                        if kind == "MESSAGE_DELETE_BULK" {
+                            raw["ids"] = json!(ids);
+                        }
+                        if let Err(e) = self.accept(&subscriptions[i], &kind, &raw) {
+                            self.suspend(&mut subscriptions[i], e)?;
                         }
                     }
                 }
@@ -273,21 +386,37 @@ impl Runtime {
         sub.block(&error.to_string());
         self.catalog.save(sub)?;
         if revoke {
-            self.catalog.store.forget(&sub.binding())?;
+            self.catalog.clear(sub)?;
         }
         Ok(())
     }
 
     fn accept(&mut self, sub: &Subscription, kind: &str, data: &Value) -> Result<()> {
         self.allowed(sub.spec.guild, sub.spec.channel)?;
-        let events = sub
-            .source()
-            .observations(kind, data, self.catalog.next_position()?, now())
-            .map_err(|_| Error::Invalid)?;
+        let channel = serde_json::from_value(data["channel_id"].clone())?;
+        let topic = self.topics.get(&channel);
+        if channel != sub.spec.channel
+            && !topic.is_some_and(|t| {
+                t.public() && t.parent_id == sub.spec.channel && t.guild_id == sub.spec.guild
+            })
+        {
+            return Err(Error::Denied);
+        }
+        if kind == "MESSAGE_CREATE" && !sub.spec.selection.accepts(topic, data) {
+            return Ok(());
+        }
+        let mut raw = data.clone();
+        sub.spec.selection.project(&mut raw);
+        let events = crate::discord::Channel {
+            channel,
+            ..sub.source()
+        }
+        .observations(kind, &raw, self.catalog.next_position()?, now())
+        .map_err(|_| Error::Invalid)?;
         if self.catalog.get(&sub.id)?.version != sub.version || sub.state != State::Listening {
             return Err(Error::Conflict);
         }
-        let binding = sub.binding();
+        let binding = sub.at(channel);
         self.catalog
             .store
             .ingest(events.into_iter().map(|e| (&binding, &sub.spec.config, e)))?;
@@ -302,7 +431,7 @@ impl Runtime {
         if sub.in_flight.is_some() {
             return Err(Error::Uncertain);
         }
-        let entries = self.catalog.store.pending(&sub.binding(), u32::MAX)?;
+        let entries = self.catalog.pending(sub)?;
         if entries.is_empty() {
             return Ok(());
         }
@@ -344,7 +473,7 @@ impl Runtime {
     pub fn status(&self, conversation: Option<&str>) -> Result<Value> {
         let mut rows = Vec::new();
         for sub in self.list(conversation)? {
-            let pending = self.catalog.store.pending(&sub.binding(), u32::MAX)?.len();
+            let pending = self.catalog.pending(&sub)?.len();
             rows.push(json!({"subscription":sub,"pending":pending}));
         }
         Ok(
@@ -394,6 +523,7 @@ mod tests {
         );
         let sub = runtime
             .grant(Spec {
+                selection: Default::default(),
                 guild,
                 channel,
                 conversation: "a".into(),
@@ -407,6 +537,11 @@ mod tests {
             .unwrap();
         let event = json!({"id":"10","guild_id":"7","channel_id":"8","content":"Test","author":{"id":"11"},"timestamp":"2026-01-01T00:00:00Z","attachments":[],"mentions":[],"embeds":[]});
         runtime.accept(&live, "MESSAGE_CREATE", &event).unwrap();
+        assert_eq!(runtime.catalog.pending(&sub).unwrap().len(), 1);
+        let mut selected = live.spec.clone();
+        selected.selection.message = Some("10".to_owned().try_into().unwrap());
+        runtime.catalog.grant(selected).unwrap();
+        assert!(runtime.catalog.pending(&sub).unwrap().is_empty());
         assert_eq!(
             runtime
                 .catalog

@@ -53,6 +53,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Spec {
     pub guild: Id,
     pub channel: Id,
+    #[serde(default)]
+    pub selection: crate::routing::Selection,
     pub conversation: String,
     #[serde(default)]
     pub task: String,
@@ -61,6 +63,7 @@ pub struct Spec {
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
+        self.selection.validate()?;
         self.config.validate()?;
         if self.conversation.trim().is_empty()
             || self.task.len() > 4096
@@ -113,6 +116,12 @@ impl Subscription {
             bot_id: self.bot,
             guild_id: self.spec.guild,
             channel_id: self.spec.channel,
+        }
+    }
+    pub fn at(&self, channel_id: Id) -> Binding<'_> {
+        Binding {
+            channel_id,
+            ..self.binding()
         }
     }
     pub fn block(&mut self, reason: &str) {
@@ -239,6 +248,7 @@ impl Catalog {
             spec.guild,
             spec.channel,
             &spec.conversation,
+            spec.selection.message,
         ))?;
         let id = format!(
             "{:032x}",
@@ -325,11 +335,45 @@ impl Catalog {
         Ok(sub)
     }
 
+    pub fn channels(&self, sub: &Subscription) -> Result<Vec<Id>> {
+        let mut stmt=self.store.db.prepare("SELECT DISTINCT json_extract(binding,'$.channel_id') FROM inbox WHERE json_extract(binding,'$.subscription')=?1")?;
+        let rows = stmt.query_map([&sub.id], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Id::try_from(r?).map_err(|_| Error::Invalid))
+            .collect()
+    }
+
+    pub fn pending(&self, sub: &Subscription) -> Result<Vec<crate::inbox::Entry>> {
+        let mut result = Vec::new();
+        for channel in self.channels(sub)? {
+            result.extend(self.store.pending(&sub.at(channel), u32::MAX)?);
+        }
+        // A more specific grant may have been created after the parent queued work.
+        let bindings = self.list(Some(&sub.spec.conversation))?;
+        result.retain(|entry| {
+            let key = entry.key();
+            !bindings.iter().any(|other| {
+                other.id != sub.id
+                    && other.spec.guild == key.guild_id
+                    && other.spec.channel == key.channel_id
+                    && sub.spec.selection.message.is_none()
+                    && (other.spec.selection.message == Some(key.message_id)
+                        || (key.channel_id != sub.spec.channel
+                            && other.spec.selection.message.is_none()))
+            })
+        });
+        result.sort_by_key(|e| e.pending().map(|p| p.received_at));
+        Ok(result)
+    }
+
+    pub fn clear(&mut self, sub: &Subscription) -> Result<()> {
+        for channel in self.channels(sub)? {
+            self.store.forget(&sub.at(channel))?;
+        }
+        Ok(())
+    }
+
     pub fn read(&self, sub: &Subscription) -> Result<Value> {
-        let entries = self.store.pending(
-            &sub.binding(),
-            sub.spec.config.delivery.max_messages_per_batch.get(),
-        )?;
+        let entries = self.pending(sub)?;
         Ok(
             match delivery::prepare(
                 &sub.id,
@@ -352,7 +396,8 @@ impl Catalog {
             return Err(Error::Denied);
         }
         for (key, revision) in &receipt.revisions {
-            self.store.acknowledge(&sub.binding(), *key, *revision)?;
+            self.store
+                .acknowledge(&sub.at(key.channel_id), *key, *revision)?;
         }
         Ok(())
     }
@@ -368,6 +413,7 @@ mod tests {
         let store = Store::open(std::path::Path::new(":memory:"), &[42; 32]).unwrap();
         let catalog = Catalog::new(store, obs.key.bot_id, obs.key.bot_id).unwrap();
         let spec = Spec {
+            selection: Default::default(),
             guild: obs.key.guild_id,
             channel: obs.key.channel_id,
             conversation: "a".into(),

@@ -98,6 +98,7 @@ fn bind() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Cancelled".into());
     }
     let sub = Runtime::open(account, false)?.grant(Spec {
+        selection: Default::default(),
         guild,
         channel: channel.id,
         conversation,
