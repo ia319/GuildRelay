@@ -400,7 +400,9 @@ impl Runtime {
                         if kind == "MESSAGE_DELETE_BULK" {
                             raw["ids"] = json!(ids);
                         }
-                        if let Err(e) = self.accept(&subscriptions[i], &kind, &raw) {
+                        if let Err(e) =
+                            self.accept(&subscriptions[i], &kind, &raw, Account::bot_get)
+                        {
                             self.suspend(&mut subscriptions[i], e)?;
                         } else {
                             self.catalog.enforce_capacity(&mut subscriptions[i])?;
@@ -455,7 +457,13 @@ impl Runtime {
         Ok(())
     }
 
-    fn accept(&mut self, sub: &Subscription, kind: &str, data: &Value) -> Result<()> {
+    fn accept(
+        &mut self,
+        sub: &Subscription,
+        kind: &str,
+        data: &Value,
+        fetch: fn(&Account, &str) -> access::Result<Value>,
+    ) -> Result<()> {
         self.allowed(sub.spec.guild, sub.spec.channel)?;
         let channel = serde_json::from_value(data["channel_id"].clone())?;
         let topic = self.topics.get(&channel);
@@ -488,13 +496,17 @@ impl Runtime {
         if decisions.contains(&crate::inbox::Decision::NeedSnapshot) {
             let id: Id = serde_json::from_value(data["id"].clone())?;
             self.validate_source(sub, channel, id)?;
-            let fresh = self
-                .account
-                .bot_get(&format!("channels/{channel}/messages/{id}"))?;
+            let fresh = match fetch(&self.account, &format!("channels/{channel}/messages/{id}")) {
+                Ok(fresh) => fresh,
+                Err(access::Error::MessageGone) => {
+                    return self.accept(sub, "MESSAGE_DELETE", data, fetch);
+                }
+                Err(e) => return Err(e.into()),
+            };
             if fresh["id"] != id.to_string() {
                 return Err(Error::Invalid);
             }
-            return self.accept(sub, "MESSAGE_CREATE", &fresh);
+            return self.accept(sub, "MESSAGE_CREATE", &fresh, fetch);
         }
         Ok(())
     }
@@ -614,7 +626,25 @@ mod tests {
             .control(&sub.id, sub.version, Control::Start, "synthetic")
             .unwrap();
         let event = json!({"id":"10","guild_id":"7","channel_id":"8","content":"Test","author":{"id":"11"},"timestamp":"2026-01-01T00:00:00Z","attachments":[],"mentions":[],"embeds":[]});
-        runtime.accept(&live, "MESSAGE_CREATE", &event).unwrap();
+        runtime
+            .accept(&live, "MESSAGE_CREATE", &event, Account::bot_get)
+            .unwrap();
+        let mut filtered = live.clone();
+        filtered.spec.config.filter.include_keywords = vec!["visible".into()];
+        let mut excluded = event.clone();
+        excluded["id"] = json!("19");
+        runtime
+            .accept(&filtered, "MESSAGE_CREATE", &excluded, Account::bot_get)
+            .unwrap();
+        runtime
+            .accept(&filtered, "MESSAGE_UPDATE", &excluded, |_, _| {
+                Err(access::Error::MessageGone)
+            })
+            .unwrap();
+        assert_eq!(
+            runtime.catalog.get(&sub.id).unwrap().state,
+            State::Listening
+        );
         assert_eq!(runtime.catalog.pending(&sub).unwrap().len(), 1);
         let mut selected = live.spec.clone();
         selected.selection.message = Some("10".to_owned().try_into().unwrap());
@@ -634,7 +664,7 @@ mod tests {
             .control(&sub.id, live.version, Control::Pause, "synthetic")
             .unwrap();
         assert!(matches!(
-            runtime.accept(&live, "MESSAGE_DELETE", &event),
+            runtime.accept(&live, "MESSAGE_DELETE", &event, Account::bot_get),
             Err(Error::Conflict)
         ));
         let deletion = live

@@ -17,6 +17,8 @@ const SCOPES: &str = "identify guilds guilds.members.read";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("The Discord message is no longer available.")]
+    MessageGone,
     #[error("No usable local credential. Connect a bot in the protected local window.")]
     Credential,
     #[error(
@@ -104,7 +106,19 @@ fn json_response(
             .read_json()
             .map_err(|_| Error::Invalid),
         401 => Err(Error::Unauthorized),
-        403 | 404 => Err(Error::Access),
+        404 => {
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(4096)
+                .read_json::<Value>();
+            if body.is_ok_and(|v| v["code"] == 10008) {
+                Err(Error::MessageGone)
+            } else {
+                Err(Error::Access)
+            }
+        }
+        403 => Err(Error::Access),
         429 => Err(Error::Limited(
             response
                 .headers()

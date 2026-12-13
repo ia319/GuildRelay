@@ -175,7 +175,8 @@ fn dispatch(
     mut packet: Value,
 ) -> Result<(), Failure> {
     let seq = packet["s"].as_u64().ok_or(Failure::Reset)?;
-    if state.seq.is_some_and(|last| seq <= last) {
+    // READY belongs to a new session even when its first sequence is lower.
+    if packet["t"] != "READY" && state.seq.is_some_and(|last| seq <= last) {
         return Ok(());
     }
     let kind = packet["t"].as_str().ok_or(Failure::Reset)?.to_owned();
@@ -285,6 +286,19 @@ mod tests {
         assert!(matches!(on_close(4014), Failure::Stop(_)));
         assert!(matches!(on_close(4009), Failure::Reset));
     }
+    #[test]
+    fn a_fresh_session_can_begin_at_a_lower_sequence() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut state = Session {
+            resume: None,
+            seq: Some(100),
+        };
+        let packet = json!({"s":1,"t":"READY","d":{"session_id":"new","resume_gateway_url":"wss://gateway.discord.gg"}});
+        assert!(dispatch(&mut state, &tx, packet).is_ok());
+        assert_eq!(state.seq, Some(1));
+        assert!(matches!(rx.recv(), Ok(Event::Ready)));
+    }
+
     #[test]
     fn full_channel_does_not_skip_the_replayed_event() {
         let (tx, rx) = mpsc::sync_channel(1);
