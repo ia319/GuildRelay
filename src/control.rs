@@ -2,7 +2,7 @@
 use crate::{
     access::Account,
     codex::Codex,
-    relay::{Control, Error, Result, Spec},
+    relay::{Control, Error, Result, Spec, State},
     runtime::Runtime,
 };
 use serde::Deserialize;
@@ -129,6 +129,15 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
         "resume" => Control::Resume,
         "pause" => Control::Pause,
         "stop" => Control::Stop,
+        "clear" | "unsubscribe" if local => {
+            let remove = request.op == "unsubscribe";
+            runtime.catalog.discard(&sub, remove)?;
+            return Ok(json!({"status":if remove {"removed"}else{"cleared"}}));
+        }
+        "recover" if local => {
+            runtime.recover(&mut sub)?;
+            return Ok(json!({"subscription":sub}));
+        }
         "interval" => {
             sub.spec.config.delivery.interval_seconds =
                 request.interval_seconds.ok_or(Error::Invalid)?;
@@ -155,7 +164,7 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
                 }
                 runtime.catalog.acknowledge(&sub, &attempted)?;
             }
-            sub.state = crate::relay::State::Stopped;
+            sub.state = State::Stopped;
             sub.owner = None;
             sub.reason = None;
             runtime.catalog.save(&mut sub)?;

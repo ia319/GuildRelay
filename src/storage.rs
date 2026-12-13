@@ -106,11 +106,21 @@ impl Store {
                      PRAGMA user_version = 1;",
                 )?;
             }
-            1 => {
+            1 | 2 => {
                 tx.prepare("SELECT binding, message_id, state, pending_since FROM inbox LIMIT 0")?;
             }
             _ => return Err(Error::Incompatible),
         }
+        if version < 2 {
+            tx.execute_batch(
+                "ALTER TABLE inbox ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
+                UPDATE inbox SET expires_at = unixepoch()+86400;
+                CREATE INDEX inbox_expiration ON inbox(expires_at);
+                CREATE INDEX inbox_subscription ON inbox(json_extract(binding,'$.subscription'));
+                PRAGMA user_version=2;",
+            )?;
+        }
+        tx.execute("DELETE FROM inbox WHERE expires_at<=unixepoch()", [])?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -151,7 +161,7 @@ impl Store {
     /// Return pending work without acknowledging it. A repeated read is non-destructive.
     pub fn pending(&self, binding: &Binding<'_>, limit: u32) -> Result<Vec<Entry>, Error> {
         let mut statement = self.db.prepare(
-            "SELECT state FROM inbox WHERE binding=?1 AND pending_since IS NOT NULL
+            "SELECT state FROM inbox WHERE binding=?1 AND pending_since IS NOT NULL AND expires_at>unixepoch()
              ORDER BY pending_since, rowid LIMIT ?2",
         )?;
         let mut rows = statement.query(params![serde_json::to_string(binding)?, limit])?;
@@ -202,7 +212,7 @@ impl Store {
 fn load_entry(db: &Connection, binding: &str, key: MessageKey) -> Result<Option<Entry>, Error> {
     let data: Option<Vec<u8>> = db
         .query_row(
-            "SELECT state FROM inbox WHERE binding=?1 AND message_id=?2",
+            "SELECT state FROM inbox WHERE binding=?1 AND message_id=?2 AND expires_at>unixepoch()",
             params![binding, String::from(key.message_id)],
             |r| r.get(0),
         )
@@ -218,9 +228,10 @@ fn load_entry(db: &Connection, binding: &str, key: MessageKey) -> Result<Option<
 fn save_entry(db: &Connection, binding: &str, entry: &Entry) -> Result<(), Error> {
     let pending_since = entry.pending().map(|p| p.received_at.timestamp_micros());
     db.execute(
-        "INSERT INTO inbox (binding, message_id, state, pending_since)
-         VALUES (?1,?2,?3,?4) ON CONFLICT(binding,message_id)
-         DO UPDATE SET state=excluded.state, pending_since=excluded.pending_since",
+        "INSERT INTO inbox (binding, message_id, state, pending_since, expires_at)
+         VALUES (?1,?2,?3,?4,unixepoch()+86400) ON CONFLICT(binding,message_id)
+         DO UPDATE SET state=excluded.state, pending_since=excluded.pending_since,
+             expires_at=CASE WHEN inbox.expires_at<=unixepoch() THEN excluded.expires_at ELSE inbox.expires_at END",
         params![
             binding,
             String::from(entry.key().message_id),

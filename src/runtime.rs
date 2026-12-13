@@ -31,6 +31,7 @@ pub struct Runtime {
     permissions: HashMap<Id, (Instant, Vec<Accessible>)>,
     pub(crate) topics: HashMap<Id, crate::routing::Topic>,
     next_delivery: Instant,
+    cleanup: Instant,
 }
 
 fn is_alive(owner: &str) -> bool {
@@ -72,6 +73,7 @@ impl Runtime {
             permissions: HashMap::new(),
             topics: HashMap::new(),
             next_delivery: Instant::now(),
+            cleanup: Instant::now(),
         })
     }
 
@@ -202,6 +204,48 @@ impl Runtime {
         self.catalog.read(sub)
     }
 
+    /// Authorize reprocessing only if each retained body still matches Discord.
+    pub fn recover(&mut self, sub: &mut Subscription) -> Result<()> {
+        if sub.state == State::Listening || sub.in_flight.is_some() {
+            return Err(Error::Conflict);
+        }
+        self.permissions.clear();
+        for entry in self.catalog.pending(sub)? {
+            let key = entry.key();
+            self.validate_source(sub, key.channel_id, key.message_id)?;
+            let Some(previous) = entry.message() else {
+                continue;
+            };
+            let mut data = self.account.bot_get(&format!(
+                "channels/{}/messages/{}",
+                key.channel_id, key.message_id
+            ))?;
+            if !sub
+                .spec
+                .selection
+                .accepts(self.topics.get(&key.channel_id), &data)
+            {
+                return Err(Error::Denied);
+            }
+            sub.spec.selection.project(&mut data);
+            let source = crate::discord::Channel {
+                channel: key.channel_id,
+                ..sub.source()
+            };
+            let obs = source
+                .observations("MESSAGE_CREATE", &data, 1.try_into().unwrap(), now())
+                .map_err(|_| Error::Invalid)?
+                .pop()
+                .ok_or(Error::Denied)?;
+            if obs.key != key || obs.change != crate::message::Change::Create(previous.clone()) {
+                return Err(Error::Conflict);
+            }
+        }
+        sub.state = State::Stopped;
+        sub.reason = None;
+        self.catalog.save(sub)
+    }
+
     pub fn stop(&mut self) {
         self.stream = None;
         if self.guard.take().is_none() {
@@ -219,6 +263,13 @@ impl Runtime {
 
     /// Poll from the owning foreground process. Only the lock holder consumes Gateway events.
     pub fn tick(&mut self) -> Result<()> {
+        if Instant::now() >= self.cleanup {
+            self.catalog
+                .store
+                .db
+                .execute("DELETE FROM inbox WHERE expires_at<=unixepoch()", [])?;
+            self.cleanup = Instant::now() + Duration::from_secs(60);
+        }
         if self.guard.is_none() {
             return Ok(());
         }
@@ -351,6 +402,8 @@ impl Runtime {
                         }
                         if let Err(e) = self.accept(&subscriptions[i], &kind, &raw) {
                             self.suspend(&mut subscriptions[i], e)?;
+                        } else {
+                            self.catalog.enforce_capacity(&mut subscriptions[i])?;
                         }
                     }
                 }
@@ -363,12 +416,20 @@ impl Runtime {
         }
         if Instant::now() >= self.next_delivery && self.stream.as_ref().is_some_and(|s| s.ready) {
             self.next_delivery = Instant::now() + Duration::from_secs(2);
+            let mut sent = std::collections::HashSet::new();
             for sub in &mut subscriptions {
                 if sub.state != State::Listening {
                     continue;
                 }
+                if sent.contains(&sub.spec.conversation) {
+                    continue;
+                }
+                let before = sub.last_delivery;
                 if let Err(e) = self.flush(sub) {
                     self.suspend(sub, e)?;
+                }
+                if before != sub.last_delivery {
+                    sent.insert(sub.spec.conversation.clone());
                 }
             }
         }
@@ -473,8 +534,10 @@ impl Runtime {
     pub fn status(&self, conversation: Option<&str>) -> Result<Value> {
         let mut rows = Vec::new();
         for sub in self.list(conversation)? {
-            let pending = self.catalog.pending(&sub)?.len();
-            rows.push(json!({"subscription":sub,"pending":pending}));
+            let pending = self.catalog.count(&sub)?;
+            let capacity = sub.spec.config.delivery.max_pending_messages.get();
+            let warning = pending >= capacity - capacity / 5;
+            rows.push(json!({"subscription":sub,"pending":pending,"capacity_warning":warning}));
         }
         Ok(
             json!({"bot":self.account.name,"bot_id":self.account.bot,"subscriptions":rows,

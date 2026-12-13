@@ -94,6 +94,7 @@ pub struct Delivery {
     pub max_messages_per_batch: NonZeroU32,
     pub max_input_tokens: NonZeroU32,
     pub overflow: Overflow,
+    pub max_pending_messages: NonZeroU32,
 }
 
 impl Default for Delivery {
@@ -105,6 +106,7 @@ impl Default for Delivery {
             max_messages_per_batch: NonZeroU32::new(100).unwrap(),
             max_input_tokens: NonZeroU32::new(8000).unwrap(),
             overflow: Overflow::Preserve,
+            max_pending_messages: NonZeroU32::new(5000).unwrap(),
         }
     }
 }

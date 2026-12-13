@@ -314,6 +314,9 @@ impl Catalog {
                 if sub.state == State::Listening {
                     return Ok(sub);
                 }
+                if sub.owner.is_none() && sub.reason.is_some() && self.count(&sub)? > 0 {
+                    return Err(Error::Conflict);
+                }
                 if owner.is_empty() {
                     return Err(Error::Invalid);
                 }
@@ -329,10 +332,41 @@ impl Catalog {
                 };
                 sub.owner = None;
                 sub.last_turn = None;
+                if operation == Control::Stop {
+                    sub.reason = Some("stopped".into());
+                }
             }
         }
         self.save(&mut sub)?;
         Ok(sub)
+    }
+
+    pub fn count(&self, sub: &Subscription) -> Result<u32> {
+        Ok(self.store.db.query_row("SELECT count(*) FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND pending_since IS NOT NULL AND expires_at>unixepoch()",[&sub.id],|r|r.get(0))?)
+    }
+
+    pub fn enforce_capacity(&self, sub: &mut Subscription) -> Result<()> {
+        let used = self.count(sub)?;
+        let limit = sub.spec.config.delivery.max_pending_messages.get();
+        if used < limit {
+            return Ok(());
+        }
+        match sub.spec.config.delivery.overflow {
+            crate::config::Overflow::Latest => {
+                if used == limit {
+                    return Ok(());
+                }
+                self.store.db.execute("DELETE FROM inbox WHERE rowid IN (
+                    SELECT rowid FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND pending_since IS NOT NULL
+                    ORDER BY pending_since,rowid LIMIT ?2)",params![sub.id,used-limit])?;
+                sub.gap = true;
+            }
+            _ => {
+                sub.block("backlog_full");
+                sub.gap = true;
+            }
+        }
+        self.save(sub)
     }
 
     pub fn channels(&self, sub: &Subscription) -> Result<Vec<Id>> {
@@ -372,6 +406,46 @@ impl Catalog {
         Ok(())
     }
 
+    /// Discard work only for the stopped version the user saw. In particular,
+    /// concurrent starts must not lose newly ingested messages.
+    pub fn discard(&mut self, sub: &Subscription, remove: bool) -> Result<()> {
+        if sub.state == State::Listening || sub.in_flight.is_some() {
+            return Err(Error::Conflict);
+        }
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut stopped = sub.clone();
+        stopped.version += 1;
+        stopped.reason = None;
+        let changed = if remove {
+            tx.execute(
+                "DELETE FROM bindings WHERE id=?1 AND version=?2",
+                params![sub.id, sub.version],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE bindings SET version=?3,data=?4 WHERE id=?1 AND version=?2",
+                params![
+                    sub.id,
+                    sub.version,
+                    stopped.version,
+                    serde_json::to_vec(&stopped)?
+                ],
+            )?
+        };
+        if changed != 1 {
+            return Err(Error::Conflict);
+        }
+        tx.execute(
+            "DELETE FROM inbox WHERE json_extract(binding,'$.subscription')=?1",
+            [&sub.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn read(&self, sub: &Subscription) -> Result<Value> {
         let entries = self.pending(sub)?;
         Ok(
@@ -407,6 +481,52 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::message::Observation;
+    #[test]
+    fn full_inbox_stays_frozen_until_a_versioned_local_decision() {
+        let raw = serde_json::json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},"position":1,
+        "received_at":"2026-01-01T00:00:00Z","change":{"type":"message.create","data":{
+        "author":{"type":"user","id":"9"},"content":"Example","created_at":"2026-01-01T00:00:00Z","mentions":[],"embeds":[],"attachments":[]}}});
+        let event: Observation = serde_json::from_value(raw).unwrap();
+        let mut catalog = Catalog::in_memory(&Account::synthetic()).unwrap();
+        let spec = Spec {
+            guild: event.key.guild_id,
+            channel: event.key.channel_id,
+            conversation: "alpha".into(),
+            task: String::new(),
+            selection: Default::default(),
+            config: Config::parse("version=1\n[delivery]\nmax_pending_messages=1").unwrap(),
+        };
+        let mut sub = catalog.grant(spec).unwrap();
+        catalog
+            .store
+            .ingest([(&sub.binding(), &sub.spec.config, event.clone())])
+            .unwrap();
+        let stale = sub.clone();
+        catalog.enforce_capacity(&mut sub).unwrap();
+        assert_eq!(sub.state, State::Blocked);
+        assert!(
+            catalog
+                .control(&sub.id, sub.version, Control::Start, "another")
+                .is_err()
+        );
+        assert!(catalog.discard(&stale, true).is_err());
+        assert_eq!(catalog.count(&sub).unwrap(), 1);
+        catalog
+            .store
+            .db
+            .execute("UPDATE inbox SET expires_at=0", [])
+            .unwrap();
+        assert!(catalog.pending(&sub).unwrap().is_empty());
+        assert!(
+            catalog
+                .store
+                .lookup(&sub.binding(), event.key)
+                .unwrap()
+                .is_none()
+        );
+        catalog.discard(&sub, false).unwrap();
+        assert!(catalog.get(&sub.id).unwrap().reason.is_none());
+    }
     #[test]
     fn a_stale_request_cannot_restart_a_stopped_binding() {
         let obs:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},"position":1,"received_at":"2026-01-01T00:00:00Z","change":{"type":"message.delete"}})).unwrap();
