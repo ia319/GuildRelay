@@ -193,7 +193,7 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
             } else {
                 None
             };
-            return Ok(json!({"subscription":runtime.apply(spec,edit)?}));
+            return Ok(json!({"subscription":runtime.apply(spec,edit,Account::bot_get)?}));
         }
         _ => {}
     }

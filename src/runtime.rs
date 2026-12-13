@@ -178,12 +178,17 @@ impl Runtime {
     }
 
     pub fn grant(&mut self, spec: Spec) -> Result<Subscription> {
-        self.apply(spec, None)
+        self.apply(spec, None, Account::bot_get)
     }
 
     /// A local edit keeps the grant's routing key. Approved changes discard
     /// retained data so pending bodies cannot bypass a narrower filter.
-    pub(crate) fn apply(&mut self, spec: Spec, edit: Option<Subscription>) -> Result<Subscription> {
+    pub(crate) fn apply(
+        &mut self,
+        spec: Spec,
+        edit: Option<Subscription>,
+        fetch: fn(&Account, &str) -> access::Result<Value>,
+    ) -> Result<Subscription> {
         spec.validate()?;
         if let Some(old) = &edit
             && (old.state != State::Stopped
@@ -205,9 +210,10 @@ impl Runtime {
             if !source.history {
                 return Err(Error::Denied);
             }
-            let mut message = self
-                .account
-                .bot_get(&format!("channels/{}/messages/{id}", spec.channel))?;
+            let mut message = fetch(
+                &self.account,
+                &format!("channels/{}/messages/{id}", spec.channel),
+            )?;
             if message["id"] != id.to_string()
                 || !spec
                     .selection
@@ -216,7 +222,22 @@ impl Runtime {
                 return Err(Error::Denied);
             }
             spec.selection.project(&mut message);
-            Some(message)
+            let channel = crate::discord::Channel {
+                guild: spec.guild,
+                channel: spec.channel,
+                bot: self.account.bot,
+            };
+            let observation = channel
+                .observations(
+                    "MESSAGE_CREATE",
+                    &message,
+                    self.catalog.next_position()?,
+                    now(),
+                )
+                .map_err(|_| Error::Invalid)?
+                .pop()
+                .ok_or(Error::Invalid)?;
+            Some(observation)
         } else {
             None
         };
@@ -232,19 +253,10 @@ impl Runtime {
         } else {
             self.catalog.create(spec, Some(source.name))?
         };
-        if let Some(message) = baseline {
-            let events = sub
-                .source()
-                .observations(
-                    "MESSAGE_CREATE",
-                    &message,
-                    self.catalog.next_position()?,
-                    now(),
-                )
-                .map_err(|_| Error::Invalid)?;
+        if let Some(observation) = baseline {
             let binding = sub.binding();
             self.catalog.store.ingest_guarded(
-                events.into_iter().map(|e| (&binding, &sub.spec.config, e)),
+                [(&binding, &sub.spec.config, observation)],
                 Some((&sub.id, sub.version)),
             )?;
         }
@@ -811,6 +823,52 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_can_retrieve_its_enrolled_message_without_channel_history() {
+        let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec = serde_json::from_value(
+            json!({"guild":"1","channel":"2","conversation":"reader:news",
+            "selection":{"message":"3"},"config":{"version":1,"delivery":{"mode":"on_demand"}}}),
+        )
+        .unwrap();
+        runtime.permissions.insert(
+            spec.guild,
+            (
+                Instant::now(),
+                vec![Accessible {
+                    id: spec.channel,
+                    name: "News".into(),
+                    kind: 0,
+                    history: true,
+                }],
+            ),
+        );
+        let broken = runtime.apply(spec.clone(), None, |_, _| Ok(json!({"id":"3"})));
+        assert!(broken.is_err());
+        assert!(runtime.catalog.list(None).unwrap().is_empty());
+        let grant=runtime.apply(spec,None,|_,path| {
+            assert_eq!(path,"channels/2/messages/3");
+            Ok(json!({"id":"3","channel_id":"2","guild_id":"1","content":"enrolled","author":{"id":"9"},
+                "timestamp":"2026-01-01T00:00:00Z","attachments":[],"mentions":[],"embeds":[]}))
+        }).unwrap();
+        assert_eq!(grant.state, State::Stopped);
+        assert_eq!(
+            runtime.catalog.get(&grant.id).unwrap().version,
+            grant.version
+        );
+        let active = runtime
+            .catalog
+            .control(&grant.id, grant.version, Control::Start, "synthetic")
+            .unwrap();
+        let page = runtime.catalog.read(&active).unwrap();
+        assert_eq!(page["batch"]["events"][0]["message"]["id"], "3");
+        assert_eq!(page["batch"]["events"][0]["message"]["content"], "enrolled");
+        assert!(matches!(
+            runtime.history(&active, Default::default()),
+            Err(Error::Denied)
+        ));
+    }
+
+    #[test]
     fn edits_cannot_redirect_or_overwrite_live_grants() {
         let mut r = Runtime::open(Account::synthetic(), true).unwrap();
         let spec: Spec = serde_json::from_value(
@@ -832,18 +890,26 @@ mod tests {
         let original = r.grant(spec.clone()).unwrap();
         let mut changed = spec.clone();
         changed.conversation = "b".into();
-        assert!(r.apply(changed, Some(original.clone())).is_err());
+        assert!(
+            r.apply(changed, Some(original.clone()), Account::bot_get)
+                .is_err()
+        );
         let mut updated = spec.clone();
         updated.config.filter.exclude_keywords.push("draft".into());
-        let saved = r.apply(updated, Some(original.clone())).unwrap();
+        let saved = r
+            .apply(updated, Some(original.clone()), Account::bot_get)
+            .unwrap();
         assert_eq!(saved.source_name.as_deref(), Some("News"));
         assert_eq!(saved.version, 2);
-        assert!(r.apply(spec.clone(), Some(original)).is_err());
+        assert!(
+            r.apply(spec.clone(), Some(original), Account::bot_get)
+                .is_err()
+        );
         let live = r
             .catalog
             .control(&saved.id, 2, Control::Start, "synthetic")
             .unwrap();
-        assert!(r.apply(spec, Some(live)).is_err());
+        assert!(r.apply(spec, Some(live), Account::bot_get).is_err());
     }
 
     #[test]
