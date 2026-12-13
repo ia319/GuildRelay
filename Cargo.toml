@@ -6,6 +6,12 @@ description = "A local Discord message bridge for AI agents"
 exclude = ["/tests", "/docs", "/scripts", "/.github"]
 
 [dependencies]
+base64 = "=0.22.1"
+getrandom = "=0.4.3"
+rpassword = "=7.5.5"
+sha2 = "=0.10.9"
+ureq = { version = "=3.5.2", features = ["json"] }
+url = "=2.5.9"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "serde"] }
 rusqlite = { version = "=0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 schemars = { version = "=1.2.1", features = ["chrono04"] }
@@ -15,6 +21,10 @@ tempfile = "=3.27.0"
 thiserror = "=2.0.21"
 toml = "=1.1.2"
 zeroize = "=1.9.0"
+
+[target.'cfg(windows)'.dependencies]
+keyring-core = "=1.1.0"
+windows-native-keyring-store = "=1.1.0"
 
 [lints.rust]
 unsafe_code = "deny"

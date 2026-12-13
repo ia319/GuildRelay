@@ -1,4 +1,5 @@
-//! Offline message processing for GuildRelay.
+//! Discord message processing and delivery for GuildRelay.
+pub mod access;
 pub mod config;
 pub mod discord;
 pub mod inbox;
