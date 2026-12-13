@@ -162,12 +162,24 @@ fn worker(rx: mpsc::Receiver<Work>, proxy: EventLoopProxy<EventData>, hosted: bo
 }
 
 fn isolated<'a>(context: &'a mut WebContext, html: &str) -> WebViewBuilder<'a> {
+    // WebView2 reports NavigateToString as a data URL. Allow exactly the
+    // initial bundled document, then reject every further navigation.
+    let initial = std::cell::Cell::new(true);
     WebViewBuilder::new_with_web_context(context)
         .with_html(html.replace("/* styles */", include_str!("../ui/styles.css")))
         .with_devtools(false)
         .with_incognito(true)
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(move |url| {
+            initial.replace(false) && (url == "about:blank" || url.starts_with("data:text/html"))
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+}
+
+fn local_page() -> String {
+    include_str!("../ui/index.html")
+        .replace("/* bridge */", include_str!("../ui/bridges/webview.js"))
+        .replace("/* editor */", include_str!("../ui/editor.js"))
+        .replace("/* app */", include_str!("../ui/app.js"))
 }
 
 fn reply(view: &WebView, id: u32, result: &Value) {
@@ -186,10 +198,7 @@ pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     let calls = tx.clone();
     let proxy = events.create_proxy();
-    let page = include_str!("../ui/index.html")
-        .replace("/* bridge */", include_str!("../ui/bridges/webview.js"))
-        .replace("/* editor */", include_str!("../ui/editor.js"))
-        .replace("/* app */", include_str!("../ui/app.js"));
+    let page = local_page();
     let mut context = WebContext::new(Some(relay::directory()?.join("webview")));
     let view = isolated(&mut context, &page)
         .with_ipc_handler(move |req| {
@@ -274,6 +283,75 @@ pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Requires a Windows desktop and the WebView2 Runtime"]
+    fn local_panel_completes_a_webview_round_trip() {
+        use std::time::Instant;
+        use tao::platform::windows::EventLoopBuilderExtWindows;
+
+        let mut events = EventLoopBuilder::<String>::with_user_event()
+            .with_any_thread(true)
+            .build();
+        let window = WindowBuilder::new()
+            .with_visible(false)
+            .build(&events)
+            .unwrap();
+        let proxy = events.create_proxy();
+        let profile = tempfile::tempdir().unwrap();
+        let mut context = WebContext::new(Some(profile.path().to_owned()));
+        let view = isolated(&mut context, &local_page())
+            .with_ipc_handler(move |req| {
+                let _ = proxy.send_event(req.into_body());
+            })
+            .build(&window)
+            .unwrap();
+        let credentials = WindowBuilder::new()
+            .with_visible(false)
+            .build(&events)
+            .unwrap();
+        let proxy = events.create_proxy();
+        let entry = isolated(&mut context, include_str!("../ui/credentials.html"))
+            .with_initialization_script(
+                "window.addEventListener('DOMContentLoaded',()=>window.ipc.postMessage('ready'))",
+            )
+            .with_ipc_handler(move |req| {
+                let _ = proxy.send_event(req.into_body());
+            })
+            .build(&credentials)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut connected = false;
+        let mut submitted = false;
+        events.run_return(|event, _, flow| {
+            *flow = ControlFlow::WaitUntil(deadline);
+            if let Event::UserEvent(value) = event {
+                match value.as_str() {
+                    "visible" => connected = true,
+                    "ready" => {
+                        let synthetic = "document.querySelector('input').value='synthetic'; document.querySelector('button').click()";
+                        entry.evaluate_script(synthetic).unwrap();
+                    }
+                    _ => {
+                        if let Ok(request) = serde_json::from_str::<Request>(&value) {
+                            assert_eq!(request.input,json!({"op":"status"}));
+                            let missing = json!({"status":"needs_user_action","reason":"bot_not_connected"});
+                            reply(&view, request.id, &missing);
+                            let check = "if (!document.querySelector('#setup').hidden) window.ipc.postMessage('visible')";
+                            view.evaluate_script(check).unwrap();
+                        } else if let Ok(input) = serde_json::from_str::<Credentials>(&value) {
+                            submitted = !input.save && input.token == "synthetic";
+                        }
+                    }
+                }
+            }
+            if Instant::now() >= deadline || (connected && submitted) {
+                *flow = ControlFlow::Exit;
+            }
+        });
+        assert!(connected, "WebView2 did not render the local setup page");
+        assert!(submitted, "The isolated credential form did not submit");
+    }
+
     #[test]
     fn invalid_credentials_cannot_establish_a_session() {
         let mut r = None;
