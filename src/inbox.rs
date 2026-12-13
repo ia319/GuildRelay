@@ -96,6 +96,10 @@ impl Entry {
         }
     }
 
+    pub fn key(&self) -> MessageKey {
+        self.key
+    }
+
     pub fn pending(&self) -> Option<&Pending> {
         self.pending.as_ref()
     }
