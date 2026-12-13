@@ -134,6 +134,17 @@ pub struct Account {
 }
 
 impl Account {
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> Self {
+        Self {
+            bot: "1".to_owned().try_into().unwrap(),
+            user: "2".to_owned().try_into().unwrap(),
+            name: "Test bot".into(),
+            token: Zeroizing::new(String::new()),
+            bearer: Zeroizing::new(String::new()),
+            http: agent(),
+        }
+    }
     /// Return accessible text, announcement, forum, and media channels with the
     /// intersection of the bot's and subscriber's effective history permission.
     pub fn channels(&self, guild: Id) -> Result<Vec<Accessible>> {

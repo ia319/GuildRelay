@@ -8,4 +8,5 @@ pub mod gateway;
 pub mod inbox;
 pub mod message;
 pub mod relay;
+pub mod runtime;
 pub mod storage;
