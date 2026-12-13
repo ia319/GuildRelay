@@ -8,11 +8,12 @@ mod desktop;
 
 const HELP: &str = "GuildRelay
 
-Usage: guild-relay [OPTIONS] [connect|bind|panel|stdio|mcp]
+Usage: guild-relay [OPTIONS] [connect|bind|panel|stdio|mcp|schema]
 
   connect        Link a Discord bot and subscriber on this computer
   bind           Approve an exact source and conversation interactively
   panel          Open the local management window on Windows
+  schema TYPE    Print the observation or subscription JSON Schema
   stdio          Read one JSON request per line until EOF
   mcp            Serve the GuildRelay MCP tools over stdio
 
@@ -27,6 +28,16 @@ fn main() -> ExitCode {
         println!("{HELP}");
     } else if args == ["--version"] || args == ["-V"] {
         println!("GuildRelay {}", env!("CARGO_PKG_VERSION"));
+    } else if args == ["schema", "observation"] || args == ["schema", "subscription"] {
+        let schema = if args[1] == "observation" {
+            schemars::schema_for!(guild_relay::message::Observation)
+        } else {
+            schemars::schema_for!(guild_relay::relay::Spec)
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&schema).expect("schema is JSON")
+        );
     } else if args == ["panel"] || args == ["panel", "--hosted"] && !std::io::stdin().is_terminal()
     {
         #[cfg(all(windows, feature = "desktop"))]

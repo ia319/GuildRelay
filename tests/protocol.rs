@@ -38,6 +38,12 @@ fn mcp_handshake_is_quiet_and_identity_cannot_be_forged() {
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(replies[1]["result"]["tools"][0]["name"], "guild_relay");
+    let schema = &replies[1]["result"]["tools"][0]["inputSchema"];
+    assert_eq!(
+        schema["properties"]["spec"]["properties"]["config"]["$ref"],
+        "#/$defs/Config"
+    );
+    assert!(schema["$defs"]["Config"].is_object());
     let cli = send("stdio", &[json!({"op":"status"})]);
     assert_eq!(replies[2]["result"]["structuredContent"], cli[0]);
     assert_eq!(cli[0]["reason"], "missing_host_identity");

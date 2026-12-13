@@ -28,6 +28,25 @@ fn version_matches_package_metadata() {
 }
 
 #[test]
+fn schemas_preserve_decimal_ids_and_configuration_version() {
+    for kind in ["subscription", "observation"] {
+        let output = Command::new(CLI).args(["schema", kind]).output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let schema: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(schema["$defs"]["Id"]["type"], "string");
+        assert_eq!(schema["additionalProperties"], false);
+        if kind == "subscription" {
+            assert_eq!(schema["properties"]["config"]["$ref"], "#/$defs/Config");
+            assert_eq!(
+                schema["$defs"]["Config"]["properties"]["version"]["maximum"],
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_arguments_are_rejected_without_echoing_their_values() {
     for args in [&["private-input"][..], &["--version", "private-input"]] {
         let output = Command::new(CLI).args(args).output().unwrap();
