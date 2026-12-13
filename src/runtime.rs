@@ -33,6 +33,7 @@ pub struct Runtime {
     pub(crate) topics: HashMap<Id, crate::routing::Topic>,
     next_delivery: Instant,
     cleanup: Instant,
+    credential_check: Instant,
 }
 
 fn is_alive(owner: &str) -> bool {
@@ -76,6 +77,7 @@ impl Runtime {
             topics: HashMap::new(),
             next_delivery: Instant::now(),
             cleanup: Instant::now(),
+            credential_check: Instant::now(),
         })
     }
 
@@ -308,6 +310,15 @@ impl Runtime {
         }
         if self.guard.is_none() {
             return Ok(());
+        }
+        // Another window can revoke credentials while this owner is idle.
+        // Do not wait for a new control request before dropping its listener.
+        if Instant::now() >= self.credential_check {
+            if !self.current_credentials() {
+                self.stop();
+                return Err(Error::Access(access::Error::Credential));
+            }
+            self.credential_check = Instant::now() + Duration::from_secs(2);
         }
         let mut subscriptions = self.list(None)?;
         if !subscriptions

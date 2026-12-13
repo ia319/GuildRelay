@@ -19,7 +19,11 @@ const SCOPES: &str = "identify guilds guilds.members.read";
 pub enum Error {
     #[error("The Discord message is no longer available.")]
     MessageGone,
-    #[error("No usable local credential. Connect a bot in the protected local window.")]
+    #[error("No saved bot. Use the protected local connection window.")]
+    NotConnected,
+    #[error(
+        "The credential store is unavailable. Restore access or use a session-only connection."
+    )]
     Credential,
     #[error(
         "Discord authorization failed. Check the bot token, user grant and registered redirect URI."
@@ -218,7 +222,7 @@ impl Account {
     pub fn connect(token: String, show: impl FnOnce(&str)) -> Result<Self> {
         let token = Zeroizing::new(token);
         if token.is_empty() || token.chars().any(char::is_whitespace) {
-            return Err(Error::Credential);
+            return Err(Error::Unauthorized);
         }
         let http = agent();
         let bot = json_response(
@@ -352,7 +356,8 @@ impl Account {
         let entry = credential("discord")?;
         match Self::saved() {
             Ok(old) if old.user != self.user || old.bot != self.bot => return Err(Error::Identity),
-            _ => {}
+            Ok(_) | Err(Error::NotConnected) => {}
+            Err(error) => return Err(error),
         }
         let secret = Zeroizing::new(
             serde_json::to_vec(&(
@@ -368,11 +373,12 @@ impl Account {
     }
     #[cfg(windows)]
     pub fn saved() -> Result<Self> {
-        let stored = Zeroizing::new(
-            credential("discord")?
-                .get_secret()
-                .map_err(|_| Error::Credential)?,
-        );
+        let stored = Zeroizing::new(credential("discord")?.get_secret().map_err(
+            |error| match error {
+                keyring_core::Error::NoEntry => Error::NotConnected,
+                _ => Error::Credential,
+            },
+        )?);
         let (bot, user, name, token, bearer): (Id, Id, String, String, String) =
             serde_json::from_slice(&stored).map_err(|_| Error::Credential)?;
         Ok(Self {

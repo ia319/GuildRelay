@@ -3,6 +3,7 @@ const el = id => document.getElementById(id);
 const sheet = el("sheet");
 let snapshot;
 let refreshing = false;
+const defaultHint = el("setupHint").textContent;
 
 function node(tag, text, className) {
   const child = document.createElement(tag);
@@ -225,14 +226,23 @@ async function refresh() {
   try {
     const data = await refreshing;
     const ready = Boolean(data.subscriptions);
+    const locked = data.reason === "credential_store_unavailable";
+    const noTarget = data.reason === "missing_host_identity";
+    el("setupTitle").textContent = locked ? "Credential store unavailable" :
+      noTarget ? "Select a conversation" : "Connect Discord";
+    el("setupHint").textContent = locked
+      ? "Restore access to the saved credentials or use a temporary local session. Existing settings stay on this PC."
+      : noTarget ? "Open the panel from a conversation with a trusted host identity, or manage subscriptions on your computer." : defaultHint;
+    el("connectLabel").textContent = bridge.local ? (locked ? "Use a temporary session" : "Connect bot") : "Open locally";
+    el("setup").querySelector("details").hidden = locked || noTarget;
     el("setup").hidden = ready;
-    el("privacy").hidden = ready;
+    el("privacy").hidden = ready || noTarget;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
     el("account").hidden = !ready || !bridge.local;
     el("connection").dataset.state = ready ? data.connection : "offline";
     el("connection").textContent = ready ? data.bot + " · " + data.connection :
-      data.reason === "missing_host_identity" ? "No conversation selected" : "Disconnected";
+      noTarget ? "No conversation selected" : locked ? "Access unavailable" : "Disconnected";
     el("lifetime").textContent = ready ? (bridge.local ? "Closing this window stops listeners started here."
       : "Listeners started here stop when the host session ends. Closing this view leaves the host running.") : "";
     if (JSON.stringify(snapshot) !== JSON.stringify(data)) {
@@ -249,11 +259,10 @@ async function refresh() {
 }
 
 el("close").onclick = () => sheet.close();
-if (!bridge.local) el("connectLabel").textContent = "Open locally";
 action(el("account"), settings);
 action(el("connect"), connect);
 for (const help of document.querySelectorAll("[data-help]")) {
   action(help, () => request("help", { page: help.dataset.help }));
 }
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+setInterval(() => { if (!document.hidden && !refreshing) refresh(); }, 4000);

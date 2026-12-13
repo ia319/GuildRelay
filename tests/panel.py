@@ -56,6 +56,14 @@ def local(page):
     page.click("#connect")
     assert page.inner_text("#notice") == "Connection cancelled."
     page.evaluate("""() => {
+      response = {...response, reason:'credential_store_unavailable'};
+      return refresh();
+    }""")
+    assert page.inner_text("#setupTitle") == "Credential store unavailable"
+    assert page.inner_text("#connect") == "Use a temporary session"
+    assert page.locator("summary").is_hidden()
+    fits(page)
+    page.evaluate("""() => {
       response = {bot:'<img src=x onerror=fail()>',connection:'configured',subscriptions:[]};
       return refresh();
     }""")

@@ -73,8 +73,17 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
         return Ok(handoff("credentials_changed", "reload_connection"));
     }
     if runtime.is_none() {
-        let Ok(account) = Account::saved() else {
-            return Ok(handoff("bot_not_connected", "open_connection_panel"));
+        let account = match Account::saved() {
+            Ok(account) => account,
+            Err(crate::access::Error::NotConnected) => {
+                return Ok(handoff("bot_not_connected", "open_connection_panel"));
+            }
+            Err(_) => {
+                return Ok(handoff(
+                    "credential_store_unavailable",
+                    "restore_credential_access",
+                ));
+            }
         };
         *runtime = Some(Runtime::open(account, false)?);
     }
