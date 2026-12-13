@@ -3,6 +3,13 @@ name = "guild-relay"
 version = "0.1.0"
 edition = "2024"
 description = "A local Discord message bridge for AI agents"
+exclude = ["/tests", "/docs", "/scripts", "/.github"]
+
+[dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "serde"] }
+schemars = { version = "=1.2.1", features = ["chrono04"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.151"
 
 [lints.rust]
 unsafe_code = "deny"
