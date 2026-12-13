@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs::File,
-    io::Write,
     sync::mpsc::TryRecvError,
     time::{Duration, Instant},
 };
@@ -27,29 +26,33 @@ pub struct Runtime {
     pub(crate) catalog: Catalog,
     pub(crate) account: Account,
     owner: String,
-    guard: Option<File>,
+    guard: Option<tempfile::NamedTempFile>,
     stream: Option<Stream>,
     permissions: HashMap<Id, (Instant, Vec<Accessible>)>,
     next_delivery: Instant,
 }
 
 fn is_alive(owner: &str) -> bool {
-    let Some((pid, _)) = owner.split_once('-') else {
-        return false;
-    };
-    if pid.parse::<u32>().is_err() {
-        return false;
-    }
-    let Ok(file) = lock(&format!("host-{pid}.lock")) else {
-        return false;
-    };
-    if !matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
-        return false;
-    }
     let Ok(dir) = crate::relay::directory() else {
         return false;
     };
-    std::fs::read_to_string(dir.join(format!("host-{pid}.lock"))).is_ok_and(|s| s == owner)
+    holds_lock(&dir, owner)
+}
+
+// A Windows byte-range lock can prevent a second handle from reading the file.
+// Put the session nonce in its name and check only lock contention, never the data.
+fn holds_lock(dir: &std::path::Path, owner: &str) -> bool {
+    if owner.len() != 32 || !owner.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let Ok(file) = File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join(format!("host-{owner}.lock")))
+    else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 impl Runtime {
@@ -59,15 +62,10 @@ impl Runtime {
         } else {
             Catalog::open(&account)?
         };
-        let owner = format!(
-            "{}-{:032x}",
-            std::process::id(),
-            u128::from_le_bytes(access::random_key()?[..16].try_into().unwrap())
-        );
         Ok(Self {
             account,
             catalog,
-            owner,
+            owner: String::new(),
             guard: None,
             stream: None,
             permissions: HashMap::new(),
@@ -120,11 +118,19 @@ impl Runtime {
             let sub = self.catalog.get(id)?;
             self.allowed(sub.spec.guild, sub.spec.channel)?;
             if self.guard.is_none() {
-                let mut file = lock(&format!("host-{}.lock", std::process::id()))?;
-                file.try_lock().map_err(|_| Error::Conflict)?;
-                file.set_len(0)?;
-                file.write_all(self.owner.as_bytes())?;
-                file.flush()?;
+                let file = tempfile::Builder::new()
+                    .prefix("host-")
+                    .suffix(".lock")
+                    .rand_bytes(32)
+                    .tempfile_in(crate::relay::directory()?)?;
+                file.as_file().try_lock().map_err(|_| Error::Conflict)?;
+                self.owner = file
+                    .path()
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("host-"))
+                    .ok_or(Error::Invalid)?
+                    .to_owned();
                 self.guard = Some(file);
             }
         }
@@ -358,6 +364,17 @@ impl Drop for Runtime {
 mod tests {
     use super::*;
     use crate::config::Config;
+    #[test]
+    fn owner_liveness_ends_when_the_lock_handle_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "11223344556677881122334455667788";
+        let file = File::create(dir.path().join(format!("host-{id}.lock"))).unwrap();
+        file.try_lock().unwrap();
+        assert!(holds_lock(dir.path(), id));
+        assert!(!holds_lock(dir.path(), "../different"));
+        drop(file);
+        assert!(!holds_lock(dir.path(), id));
+    }
     #[test]
     fn ingest_is_scoped_to_the_current_binding_version() {
         let mut runtime = Runtime::open(Account::synthetic(), true).unwrap();
