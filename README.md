@@ -49,7 +49,9 @@
 
 ### Use the Codex plugin
 
-To manage subscriptions from a conversation, [install the local plugin](docs/installation.md#install-the-codex-plugin) and [configure the launcher](docs/agent-integration.md#run-an-agent-session). Use a saved bot connection. Paste a Discord channel link alongside a request like this one.
+To manage subscriptions from a conversation, [install the local plugin](docs/installation.md#install-the-codex-plugin) and [configure the launcher](docs/agent-integration.md#run-an-agent-session). Run [setup](docs/installation.md#set-up-guildrelay-in-codex) to check your saved bot connection or connect a bot locally.
+
+In the conversation that should receive updates, paste a Discord channel link alongside a request like this one.
 
 > `$discord` Follow this channel in the current conversation. Group announcements into batches and flag breaking changes that affect this project.
 

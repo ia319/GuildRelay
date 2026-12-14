@@ -59,6 +59,15 @@ Use a Codex CLI with the `plugin` and `plugin marketplace` commands. Run the fol
 
 See the [Codex marketplace guide](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli) for marketplace management.
 
+## Set up GuildRelay in Codex
+
+1. Choose **Set up GuildRelay** when the host offers setup after installation. If the host has no setup entry, ask GuildRelay to help connect a Discord bot in a local conversation.
+2. Check the bot name and ID. If no bot is connected, ask GuildRelay to open the local panel and [connect a bot](panel.md#connect-and-select-a-bot). Select **Save in the system credential store** for agent access. Return to the conversation after Discord authorization and ask GuildRelay to check the connection again.
+3. For a first subscription, open the conversation that should receive updates. Setup can open in a different conversation. Provide a channel, public thread or message link and ask for a preview.
+4. Check the destination, filters and delivery mode. To subscribe, ask GuildRelay to submit the proposal and open the [local approval window](agent-integration.md#request-local-approval).
+
+You can finish after the connection check. Setup alone starts no listener. Local approval saves a stopped subscription. Ask GuildRelay to start monitoring when ready.
+
 ## Verify the installation
 
 - **Desktop panel** — Check that the panel shows the connection prompt or the expected bot. Review the [monitoring status](panel.md#manage-monitoring) before starting a listener.
@@ -69,7 +78,7 @@ See the [Codex marketplace guide](https://developers.openai.com/plugins/build/pl
 
 | Platform | Verified scope |
 |---|---|
-| Windows x64 | Local archive checks, MCP launch, an isolated Codex CLI install and upgrade, and a separate WebView2 test with synthetic input. |
+| Windows x64 | Local archive checks, MCP launch, Codex CLI installation and upgrade in an isolated profile, host discovery of the setup skill and both tools, and a separate WebView2 test with synthetic input. |
 | Linux | Dependency resolution and notice generation for both CPU architectures. |
 | macOS | Dependency resolution and notice generation for both CPU architectures. |
 

@@ -16,7 +16,7 @@ import release
 import signing
 
 
-def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None):
+def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None, setup="./skills/setup/SKILL.md"):
     windows = system == "windows"
     arm = (machine or arch) == "aarch64"
     if windows:
@@ -29,8 +29,12 @@ def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None)
     plugin = "plugins/guild-relay/"
     with ZipFile(path, "w") as package:
         package.writestr(plugin + "bin/guild-relay" + (".exe" if windows else ""), data)
-        package.writestr(plugin + "plugin.json", json.dumps({"name": "guild-relay", "version": version}))
+        package.writestr(plugin + "plugin.json", json.dumps({
+            "name": "guild-relay", "version": version,
+            "extensions": {"com.openai": {"onboardingSkill": setup}},
+        }))
         for name in ("LICENSE", "mcp.json", "THIRD-PARTY-NOTICES.txt", "skills/discord/SKILL.md",
+                     "skills/setup/SKILL.md", "skills/setup/agents/openai.yaml",
                      "assets/logo.svg", "assets/logo-dark.svg",
                      "schemas/observation.json", "schemas/subscription.json"):
             package.writestr(plugin + name, "fixture")
@@ -62,6 +66,11 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release, "sign_archive") as signer, self.assertRaisesRegex(ValueError, "checksum"):
             release.prepare(self.root, self.root / "out", "windows", True)
         signer.assert_not_called()
+
+    def test_a_valid_digest_cannot_redirect_setup_to_the_routine_skill(self):
+        path = fixture(self.root, "linux", "aarch64", setup="./skills/discord/SKILL.md")
+        with self.assertRaisesRegex(ValueError, "onboarding skill"):
+            artifacts.verify_archive(path, "linux", "aarch64")
 
     def test_valid_checksum_cannot_hide_wrong_target_version_or_extra_file(self):
         for override in ({"version": "9.9.9"}, {"machine": "x86_64"}, {}):

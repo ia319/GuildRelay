@@ -8,7 +8,9 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from artifacts import LAUNCHERS, PLUGIN, ROOT, SPEC, VERSION, archive_name, binary_target, checksum, verify_archive
+from artifacts import (
+    LAUNCHERS, PLUGIN, ROOT, SKILL_FILES, SPEC, VERSION, archive_name, binary_target, checksum, verify_archive,
+)
 from notices import notices
 
 MARKET = ROOT / "target/marketplace"
@@ -85,9 +87,10 @@ def marketplace_files(binary, manifests):
         PLUGIN / "mcp.json": mcp,
         PLUGIN / "LICENSE": (ROOT / "LICENSE").read_text(encoding="utf-8"),
         PLUGIN / "THIRD-PARTY-NOTICES.txt": notices(manifests),
-        PLUGIN / "skills/discord/SKILL.md": (template / "skills/discord/SKILL.md").read_text(encoding="utf-8"),
         PLUGIN / "bin" / BINARY: binary.read_bytes(),
     }
+    for name in SKILL_FILES:
+        files[PLUGIN / name] = (template / name).read_text(encoding="utf-8")
     files.update(plugin_icons())
     for kind in ("observation", "subscription"):
         schema = json.loads(subprocess.check_output([binary, "schema", kind], encoding="utf-8"))

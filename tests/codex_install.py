@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,8 +20,8 @@ BINARY = Path("bin") / ("guild-relay.exe" if sys.platform == "win32" else "guild
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 
 
-def read_plugin(codex, base, env):
-    """Read the local package through Codex's own manifest and MCP parsers."""
+def check_installed_plugin(codex, base, env, source):
+    """Check onboarding and tool discovery through the installed host."""
     with subprocess.Popen([codex, "app-server"], cwd=base, env=env, encoding="utf-8",
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
         def request(identifier, method, params):
@@ -40,15 +41,27 @@ def read_plugin(codex, base, env):
             request(1, "initialize", {"clientInfo": {"name": "guildrelay-test", "version": VERSION},
                                       "capabilities": {"experimentalApi": True}})
             print('{"method":"initialized","params":{}}', file=server.stdin, flush=True)
-            result = request(2, "plugin/read", {
-                "marketplacePath": str(MARKET / ".agents/plugins/marketplace.json"),
+            detail = request(2, "plugin/read", {
+                "marketplacePath": str(source / ".agents/plugins/marketplace.json"),
                 "pluginName": "guild-relay",
-            })
+            })["plugin"]
+            servers = request(3, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"})["data"]
         finally:
             server.stdin.close()
             server.wait()
             timeout.cancel()
-    return result["plugin"]
+    assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
+    relay = next(server for server in servers if server["name"] == "guild-relay")
+    assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()
+    setup = detail["onboardingSkill"]
+    assert setup and setup["enabled"] and setup["name"] == "guild-relay:setup"
+    assert setup["interface"]["displayName"] == "Set up GuildRelay"
+    assert {s["name"] for s in detail["skills"] if s["enabled"]} == {"guild-relay:discord", "guild-relay:setup"}
+    packaged = json.loads((MARKET / FOLDER / "plugin.json").read_text(encoding="utf-8"))
+    interface = packaged["extensions"]["com.openai"]["interface"]
+    for field in ("displayName", "developerName", "shortDescription", "longDescription",
+                  "category", "capabilities", "defaultPrompt", "brandColor"):
+        assert detail["summary"]["interface"][field] == interface[field], field
 
 
 def verify(base):
@@ -70,21 +83,14 @@ def verify(base):
             raise RuntimeError(result.stderr)
         return json.loads(result.stdout)
 
-    detail = read_plugin(codex, base, env)
-    assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
-    packaged = json.loads((MARKET / FOLDER / "plugin.json").read_text(encoding="utf-8"))
-    interface = packaged["extensions"]["com.openai"]["interface"]
-    for field in ("displayName", "developerName", "shortDescription", "longDescription",
-                  "category", "capabilities", "defaultPrompt", "brandColor"):
-        assert detail["summary"]["interface"][field] == interface[field], field
-
-    # The baseline is a synthetic local package, never a published version.
+    # Model an upgrade from a local package that had only the Discord skill.
     source = base / "local marketplace"
-    shutil.copytree(MARKET, source)
+    shutil.copytree(MARKET, source, ignore=shutil.ignore_patterns("setup"))
     previous = source / FOLDER
     manifest = previous / "plugin.json"
     metadata = json.loads(manifest.read_text(encoding="utf-8"))
     metadata["version"] = "0.0.0-test.1"
+    metadata["extensions"]["com.openai"].pop("onboardingSkill")
     manifest.write_text(json.dumps(metadata), encoding="utf-8", newline="\n")
     (previous / BINARY).write_bytes(b"old executable fixture")
     (previous / "skills/discord/SKILL.md").write_text("# Old skill\n", encoding="utf-8", newline="\n")
@@ -93,6 +99,7 @@ def verify(base):
     assert old["version"] == metadata["version"]
     assert Path(old["installedPath"]).resolve().is_relative_to(home)
     assert (Path(old["installedPath"]) / BINARY).read_bytes() == b"old executable fixture"
+    assert not (Path(old["installedPath"]) / "skills/setup").exists()
 
     shutil.copytree(MARKET, source, dirs_exist_ok=True)
     updated = cli("add", PLUGIN)
@@ -105,13 +112,26 @@ def verify(base):
             assert (cached / path.relative_to(MARKET / FOLDER)).read_bytes() == path.read_bytes()
     version = subprocess.check_output([cached / BINARY, "--version"], env=env, cwd=base, encoding="utf-8")
     assert version.strip() == f"GuildRelay {VERSION}"
+    check_installed_plugin(codex, base, env, source)
 
     cli("remove", PLUGIN)
     assert not cli("list", "--marketplace", NAME)["installed"]
     cli("marketplace", "remove", NAME)
-    print(f"Verified Codex installation, upgrade to {VERSION}, cached files and removal.")
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="guildrelay-codex-") as directory:
-        verify(Path(directory).resolve())
+    profile = tempfile.TemporaryDirectory(prefix="guildrelay-codex-")
+    try:
+        verify(Path(profile.name).resolve())
+    finally:
+        # Windows can retain a handle on the test profile briefly after app-server exits.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                profile.cleanup()
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+    print(f"Verified Codex installation, upgrade to {VERSION}, listing, setup, tools and removal.")

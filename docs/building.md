@@ -31,10 +31,10 @@ The panel embeds the [shared SVG](../assets/guild-relay.svg). Windows embeds the
 
 Build on the target operating system and CPU architecture. Use Python 3.11 or newer. The packager and package tests use the Python standard library. Substitute `python3` for `python` if needed.
 
-1. Run `python -B scripts/package.py`. The [packaging script](../scripts/package.py) builds the desktop executable, generates the schemas and bundles the [`$discord` skill](../plugins/codex/skills/discord/SKILL.md), MCP configuration and [MIT license](../LICENSE). It generates light and dark variants of the shared SVG for the Codex plugin listing and composer.
+1. Run `python -B scripts/package.py`. The [packaging script](../scripts/package.py) builds the desktop executable, generates the schemas and bundles the [setup skill](../plugins/codex/skills/setup/SKILL.md), [Discord skill](../plugins/codex/skills/discord/SKILL.md), MCP configuration and [MIT license](../LICENSE). It generates light and dark variants of the shared SVG for the Codex plugin listing and composer.
 2. Run `python -B tests/package.py`. The [package test](../tests/package.py) verifies the checksum, compares the archive with the generated files and checks the plugin listing, MCP server, panel fallback and discovery permissions offline.
 
-Edit the [plugin manifest](../plugins/codex/plugin.json) to change the descriptions, capability labels, theme colors or suggested prompts. The packager uses `extensions.com.openai.interface.category` for the local marketplace entry.
+Edit the [plugin manifest](../plugins/codex/plugin.json) to change the descriptions, capability labels, theme colors or suggested prompts. The packager uses `extensions.com.openai.interface.category` for the local marketplace entry. Keep `extensions.com.openai.onboardingSkill` alongside `interface` and point it to the packaged setup file. The [archive checks](../scripts/artifacts.py) require both skills and the setup display metadata.
 
 | Output | Purpose |
 |---|---|
@@ -76,4 +76,4 @@ The [check script](../scripts/check.sh) checks for carriage returns and UTF-8 by
 
 Run `python -B tests/release.py` for offline checks of tag matching, target detection, archive integrity and signing failure handling. The tests use synthetic executable headers and signing fixtures. The [CI workflow](../.github/workflows/ci.yml) calls the [native build workflow](../.github/workflows/build.yml) for Windows, macOS and Linux. See the [release guide](releasing.md) for publication and signing.
 
-With a Codex CLI that supports `plugin/read`, run `python -B tests/codex_install.py` after building the local package. The test checks that Codex recognizes the listing and bundled MCP server. It installs a synthetic older version in a temporary profile, upgrades it from the same path, compares the installed files, runs the cached executable with `--version` and removes the test plugin. It does not exercise the desktop plugin browser or use live Discord credentials.
+With a Codex CLI that supports `plugin/read` and `mcpServerStatus/list`, run `python -B tests/codex_install.py` after building the package. The test installs a synthetic older version in a temporary profile, upgrades it from the same path and compares the cached files. It checks the installed version, listing, onboarding skill and MCP tools before removing the test plugin. It does not exercise the desktop plugin browser or use live Discord credentials.

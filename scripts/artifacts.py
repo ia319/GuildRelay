@@ -12,6 +12,8 @@ VERSION = SPEC["version"]
 LAUNCHERS = {"windows": "GuildRelay.cmd", "macos": "GuildRelay.command", "linux": "GuildRelay.sh"}
 ARCHES = ("x86_64", "aarch64")
 PLUGIN = Path("plugins/guild-relay")
+ONBOARDING_SKILL = "skills/setup/SKILL.md"
+SKILL_FILES = ("skills/discord/SKILL.md", ONBOARDING_SKILL, "skills/setup/agents/openai.yaml")
 
 
 def binary_target(data):
@@ -54,13 +56,16 @@ def verify_archive(path, system, arch):
         expected.update(f"{PLUGIN.as_posix()}/{name}" for name in (
             "plugin.json", "mcp.json", "LICENSE", "THIRD-PARTY-NOTICES.txt",
             "assets/logo.svg", "assets/logo-dark.svg",
-            "schemas/observation.json", "schemas/subscription.json", "skills/discord/SKILL.md",
+            "schemas/observation.json", "schemas/subscription.json", *SKILL_FILES,
         ))
         if sorted(package.namelist()) != sorted(expected):
             raise ValueError("Unexpected archive contents")
         manifest = json.loads(package.read("plugins/guild-relay/plugin.json").decode("utf-8"))
         if manifest["version"] != VERSION or manifest["name"] != "guild-relay":
             raise ValueError("Unexpected plugin identity")
+        extension = manifest.get("extensions", {}).get("com.openai", {})
+        if extension.get("onboardingSkill") != "./" + ONBOARDING_SKILL:
+            raise ValueError("Invalid onboarding skill path")
         if binary_target(package.read(executable)) != (system, arch):
             raise ValueError("Mislabeled executable")
     return executable

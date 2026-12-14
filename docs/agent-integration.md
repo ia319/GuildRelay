@@ -8,9 +8,9 @@ Commands below assume `guild-relay` is on `PATH`. Otherwise use the executable i
 
 ## Run an agent session
 
-1. Save a connection using [Discord setup](discord.md#connect-a-bot). Session-only credentials belong to a single window.
-2. Configure the launcher with a destination from the table below. The [MCP manifest](../plugins/codex/mcp.json) uses a command relative to the plugin root and starts the executable with `mcp`. The launcher supplies the conversation ID. Without a valid identity, subscription operations return `missing_host_identity`.
-3. Let the host start `guild-relay mcp` for JSON-RPC over stdio, or run `guild-relay stdio` for one JSON request per line. Keep the process and its input stream open. Closing stdin stops listeners owned by that process.
+1. Configure the launcher with a destination from the table below. The [MCP manifest](../plugins/codex/mcp.json) uses a command relative to the plugin root and starts the executable with `mcp`. The launcher supplies the conversation ID. Without a valid identity, subscription operations return `missing_host_identity`.
+2. Let the host start `guild-relay mcp` for JSON-RPC over stdio, or run `guild-relay stdio` for one JSON request per line. Keep the process and its input stream open. Closing stdin stops listeners owned by that process.
+3. Use [GuildRelay setup in Codex](installation.md#set-up-guildrelay-in-codex) or [connect a bot locally](discord.md#connect-a-bot). Save the connection for agent access. Session-only credentials belong to a single window.
 4. Use an [approved subscription](#control-an-approved-subscription) or [request local approval](#request-local-approval). To find a source by name, enable [source discovery](#find-a-discord-source) for this process.
 
 | Launcher variable | Meaning |

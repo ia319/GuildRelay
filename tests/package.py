@@ -30,6 +30,7 @@ expected = {
     f"{plugin}/THIRD-PARTY-NOTICES.txt",
     f"{plugin}/assets/logo.svg", f"{plugin}/assets/logo-dark.svg",
     f"{plugin}/bin/{binary}", f"{plugin}/skills/discord/SKILL.md",
+    f"{plugin}/skills/setup/SKILL.md", f"{plugin}/skills/setup/agents/openai.yaml",
     f"{plugin}/schemas/observation.json", f"{plugin}/schemas/subscription.json",
 }
 
@@ -37,7 +38,9 @@ expected = {
 def check_listing(package):
     metadata = json.loads(package.read(f"{plugin}/plugin.json").decode("utf-8"))
     index = json.loads(package.read(".agents/plugins/marketplace.json").decode("utf-8"))
-    interface = metadata["extensions"]["com.openai"]["interface"]
+    extension = metadata["extensions"]["com.openai"]
+    assert extension["onboardingSkill"] == "./skills/setup/SKILL.md"
+    interface = extension["interface"]
     assert metadata["version"] == version and metadata["license"] == "MIT"
     assert interface["developerName"] == metadata["author"]["name"]
     assert interface["category"].strip() and interface["category"] == index["plugins"][0]["category"]
@@ -76,6 +79,9 @@ with zipfile.ZipFile(archive) as package:
         assert not text.startswith("\ufeff") and "\r" not in text
         if name == f"{plugin}/LICENSE":
             assert text == (root.parent / "LICENSE").read_text(encoding="utf-8")
+        if name.startswith(f"{plugin}/skills/"):
+            source = root.parent / "plugins/codex" / name.removeprefix(f"{plugin}/")
+            assert text.strip() and text == source.read_text(encoding="utf-8")
         if name == f"{plugin}/THIRD-PARTY-NOTICES.txt":
             assert all(value in text for value in (
                 "sqlcipher-src ", "ZETETIC LLC", "openssl/LICENSE.txt", "Apache License",
@@ -127,6 +133,16 @@ assert "ui/initialize" in html and "window.ipc" not in html
 assert html.count((root.parent / "assets/guild-relay.svg").read_text(encoding="utf-8")) == 2
 assert fallback["structuredContent"]["reason"] == "headless_host"
 
+
+def relay_calls(requests, environment):
+    calls = [{"id": i, "method": "tools/call", "params": {"name": "guild_relay", "arguments": args}}
+             for i, args in enumerate(requests, start=2)]
+    return [result["structuredContent"] for result in call_server(calls, environment)]
+
+
+status, = relay_calls([{"op": "status"}], env)
+assert status["reason"] == "missing_host_identity"
+
 skill = (market / plugin / "skills/discord/SKILL.md").read_text(encoding="utf-8")
 operations = tools["tools"][0]["inputSchema"]["properties"]["op"]["enum"]
 queries = [{"op": "guilds"}, {"op": "channels", "guild": "3"},
@@ -136,10 +152,16 @@ for query in queries:
 
 # An invalid profile ID keeps the enabled path offline and out of the credential store.
 env.update(CODEX_THREAD_ID="example", GUILD_RELAY_BOT_ID="invalid")
-calls = [{"id": i, "method": "tools/call", "params": {"name": "guild_relay", "arguments": query}}
-         for i, query in enumerate(queries, start=2)]
+status, window, preview = relay_calls([
+    {"op": "status"}, {"op": "open_local"},
+    {"op": "preview", "link": "https://discord.com/channels/3/9"},
+], env)
+assert status["reason"] == "invalid_bot_id" and status["next_action"] == "check_launcher"
+assert window["reason"] == "headless_host"
+assert preview["status"] == "preview" and preview["access_checked"] is False
+assert preview["spec"]["conversation"] == "example" and "request_id" not in preview
 for setting, reason in [("0", "discovery_disabled"), ("1", "invalid_bot_id")]:
     env["GUILD_RELAY_DISCOVERY"] = setting
-    answers = [result["structuredContent"] for result in call_server(calls, env)]
-    assert [reply["reason"] for reply in answers] == [reason] * len(calls)
-print("Verified SHA-256, archive contents, MCP launch, panel, fallback and discovery permissions.")
+    answers = relay_calls(queries, env)
+    assert [reply["reason"] for reply in answers] == [reason] * len(queries)
+print("Verified SHA-256, package contents, listing, setup, offline preview, panel and discovery permissions.")

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Set up GuildRelay"
+  short_description: "Connect a Discord bot and check your first subscription"
