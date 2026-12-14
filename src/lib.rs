@@ -6,6 +6,7 @@ pub mod config;
 pub mod control;
 pub mod delivery;
 pub mod discord;
+mod discovery;
 pub mod gateway;
 pub mod history;
 pub mod hosts;

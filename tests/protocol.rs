@@ -3,11 +3,16 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn send(mode: &str, messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_guild-relay"))
-        .arg(mode)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_guild-relay"));
+    cmd.arg(mode)
         .env_remove("CODEX_THREAD_ID")
         .env_remove("GUILD_RELAY_READER")
-        .env("GUILD_RELAY_HEADLESS", "1")
+        .env("GUILD_RELAY_HEADLESS", "1");
+    exchange(&mut cmd, messages)
+}
+
+fn exchange(command: &mut Command, messages: &[Value]) -> Vec<Value> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -44,9 +49,68 @@ fn mcp_handshake_is_quiet_and_identity_cannot_be_forged() {
         "#/$defs/Config"
     );
     assert!(schema["$defs"]["Config"].is_object());
+    for op in ["guilds", "channels", "threads"] {
+        assert!(
+            schema["properties"]["op"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(op))
+        );
+    }
+    for field in ["guild", "channel", "after", "limit"] {
+        assert!(schema["properties"][field].is_object());
+    }
     let cli = send("stdio", &[json!({"op":"status"})]);
     assert_eq!(replies[2]["result"]["structuredContent"], cli[0]);
     assert_eq!(cli[0]["reason"], "missing_host_identity");
+}
+
+#[test]
+fn directory_queries_require_launcher_permission_and_strict_arguments() {
+    let run = |permission: Option<&str>, inputs: &[Value]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_guild-relay"));
+        cmd.arg("stdio")
+            .env_remove("GUILD_RELAY_READER")
+            .env_remove("GUILD_RELAY_DISCOVERY")
+            .env("CODEX_THREAD_ID", "analysis")
+            .env("GUILD_RELAY_BOT_ID", "invalid");
+        if let Some(value) = permission {
+            cmd.env("GUILD_RELAY_DISCOVERY", value);
+        }
+        let replies = exchange(&mut cmd, inputs);
+        assert_eq!(replies.len(), inputs.len());
+        replies
+    };
+    for flag in [None, Some("0"), Some("true")] {
+        for reply in run(
+            flag,
+            &[
+                json!({"op":"guilds","discovery":true}),
+                json!({"op":"channels","guild":"3"}),
+                json!({"op":"threads","guild":"3"}),
+            ],
+        ) {
+            assert_eq!(reply["reason"], "discovery_disabled");
+        }
+    }
+    // The invalid bot prevents any credential or network access. Only the
+    // valid query should reach profile selection.
+    let replies = run(
+        Some("1"),
+        &[
+            json!({"op":"guilds","bot_id":"3"}),
+            json!({"op":"guilds","after":10}),
+            json!({"op":"guilds","limit":0}),
+            json!({"op":"channels","guild":"3","limit":101}),
+            json!({"op":"channels","guild":"3","channel":"4"}),
+            json!({"op":"threads"}),
+            json!({"op":"threads","guild":"3","channel":"0"}),
+            json!({"op":"threads","guild":"3","channel":"4","limit":100}),
+        ],
+    );
+    let (valid, rejected) = replies.split_last().unwrap();
+    assert_eq!(valid["reason"], "invalid_bot_id");
+    assert!(rejected.iter().all(|r| r["status"] == "error"));
 }
 
 #[test]
@@ -66,20 +130,11 @@ fn reader_launchers_cannot_fall_back_to_an_inherited_thread() {
         if let Some(name) = reader {
             command.env("GUILD_RELAY_READER", name);
         }
-        let mut proc = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(
-            proc.stdin.take().unwrap(),
-            "{}",
-            json!({"op":"preview","link":"https://discord.com/channels/1/2"})
-        )
-        .unwrap();
-        let output = proc.wait_with_output().unwrap();
-        assert!(output.status.success());
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let replies = exchange(
+            &mut command,
+            &[json!({"op":"preview","link":"https://discord.com/channels/1/2"})],
+        );
+        let reply = &replies[0];
         if let Some((target, mode)) = expected {
             assert_eq!(reply["spec"]["conversation"], target);
             assert_eq!(reply["spec"]["config"]["delivery"]["mode"], mode);

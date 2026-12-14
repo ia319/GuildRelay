@@ -159,9 +159,9 @@ impl Runtime {
             let topic = self.topics.get(&channel).cloned();
             if !info.history
                 || (channel != sub.spec.channel
-                    && (!topic
+                    && (topic
                         .as_ref()
-                        .is_some_and(|t| t.parent_id == sub.spec.channel)
+                        .is_none_or(|t| t.parent_id != sub.spec.channel)
                         || !sub.spec.config.scope.include_public_threads))
             {
                 return Err(Error::Denied);

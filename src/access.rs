@@ -193,6 +193,8 @@ pub struct Account {
     pub(crate) token: Zeroizing<String>,
     bearer: Zeroizing<String>,
     http: ureq::Agent,
+    #[cfg(test)]
+    pub(crate) fixture: Option<fn(Id, &str) -> Result<Value>>,
 }
 
 impl Account {
@@ -214,12 +216,16 @@ impl Account {
             token: Zeroizing::new("synthetic".into()),
             bearer: Zeroizing::new("offline".into()),
             http: agent(),
+            fixture: Some(|_, path| panic!("unexpected Discord request: {path}")),
         }
     }
     /// Return accessible text, announcement, forum, and media channels with the
     /// intersection of the bot's and subscriber's effective history permission.
     pub fn channels(&self, guild: Id) -> Result<Vec<Accessible>> {
         let server = self.bot_get(&format!("guilds/{guild}"))?;
+        if parse_id(&server["id"])? != guild {
+            return Err(Error::Invalid);
+        }
         // Losing either principal revokes access. An unavailable message
         // author during filter evaluation has a message-only effect.
         let principal = |e| {
@@ -235,14 +241,20 @@ impl Account {
         let bot = self
             .bot_get(&format!("guilds/{guild}/members/{}", self.bot))
             .map_err(principal)?;
-        let channels = self.bot_get(&format!("guilds/{guild}/channels"))?;
         let member = Member::resolve(&server, &me, self.user)?;
         let bot = Member::resolve(&server, &bot, self.bot)?;
+        drop(server);
+        let channels = self.bot_get(&format!("guilds/{guild}/channels"))?;
         let mut result = Vec::new();
         for channel in channels.as_array().ok_or(Error::Invalid)? {
             let kind = channel["type"].as_u64().ok_or(Error::Invalid)?;
             if !matches!(kind, 0 | 5 | 15 | 16) {
                 continue;
+            }
+            if let Some(id) = channel.get("guild_id")
+                && parse_id(id)? != guild
+            {
+                return Err(Error::Invalid);
             }
             let granted = member.effective(channel)? & bot.effective(channel)?;
             if granted & VIEW == 0 {
@@ -259,11 +271,17 @@ impl Account {
     }
 
     pub fn guilds(&self) -> Result<Vec<(Id, String)>> {
+        Ok(self.shared_guilds()?.0)
+    }
+
+    /// A full upstream page can omit shared servers. Never expose a cursor
+    /// derived from a server that only one of the two principals can see.
+    pub(crate) fn shared_guilds(&self) -> Result<(Vec<(Id, String)>, bool)> {
         let mine = self.user_get("users/@me/guilds?limit=200")?;
         let installed = self.bot_get("users/@me/guilds?limit=200")?;
         let bots = installed.as_array().ok_or(Error::Invalid)?;
-        mine.as_array()
-            .ok_or(Error::Invalid)?
+        let mine = mine.as_array().ok_or(Error::Invalid)?;
+        let shared = mine
             .iter()
             .filter(|g| bots.iter().any(|b| b["id"] == g["id"]))
             .map(|g| {
@@ -272,7 +290,38 @@ impl Account {
                     g["name"].as_str().ok_or(Error::Invalid)?.to_owned(),
                 ))
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((shared, bots.len() >= 200 || mine.len() >= 200))
+    }
+
+    /// Pass only parents visible to both identities. Discord's response also
+    /// contains private threads and membership records.
+    pub(crate) fn active_threads(
+        &self,
+        guild: Id,
+        parents: &[Accessible],
+    ) -> Result<(Vec<crate::routing::Topic>, bool)> {
+        use crate::routing::Topic;
+        use serde::Deserialize;
+        if parents.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        let data = self.bot_get(&format!("guilds/{guild}/threads/active"))?;
+        let mut visible = Vec::new();
+        let mut partial = false;
+        for raw in data["threads"].as_array().ok_or(Error::Invalid)? {
+            let Ok(topic) = Topic::deserialize(raw) else {
+                partial = true;
+                continue;
+            };
+            if topic.public()
+                && topic.guild_id == guild
+                && parents.iter().any(|c| c.id == topic.parent_id)
+            {
+                visible.push(topic);
+            }
+        }
+        Ok((visible, partial))
     }
     /// The callback receives a user-facing authorization URL. Call from an explicit
     /// local setup action. The one-time listener accepts loopback requests only.
@@ -378,10 +427,16 @@ impl Account {
             token,
             bearer,
             http,
+            #[cfg(test)]
+            fixture: None,
         })
     }
 
     pub(crate) fn bot_get(&self, path: &str) -> Result<Value> {
+        #[cfg(test)]
+        if let Some(get) = self.fixture {
+            return get(self.bot, path);
+        }
         json_response(
             self.http
                 .get(format!("{API}/{path}"))
@@ -403,6 +458,10 @@ impl Account {
             .map_err(|_| Error::Invalid)
     }
     pub(crate) fn user_get(&self, path: &str) -> Result<Value> {
+        #[cfg(test)]
+        if let Some(get) = self.fixture {
+            return get(self.user, path);
+        }
         json_response(
             self.http
                 .get(format!("{API}/{path}"))
@@ -445,6 +504,8 @@ impl Account {
             token: Zeroizing::new(token),
             bearer: Zeroizing::new(bearer),
             http: agent(),
+            #[cfg(test)]
+            fixture: None,
         })
     }
 }

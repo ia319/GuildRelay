@@ -6,7 +6,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::num::NonZeroU64;
 
 /// A canonical positive Discord snowflake. JSON numbers could lose precision in a web view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "String", into = "String")]
 pub struct Id(NonZeroU64);
 
