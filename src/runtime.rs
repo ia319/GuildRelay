@@ -939,6 +939,74 @@ mod tests {
     use crate::config::Config;
 
     #[test]
+    fn changing_a_later_attachment_discards_the_batch_without_stopping_the_listener() {
+        let mut rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec =
+            serde_json::from_value(json!({"guild":"1","channel":"2","conversation":"feed",
+            "config":{"version":1,"delivery":{"mode":"immediate"},
+              "attachments":{"mode":"automatic","automatic_types":["text/plain"]}}}))
+            .unwrap();
+        rt.permissions.insert(
+            spec.guild,
+            (
+                Instant::now(),
+                vec![Accessible {
+                    id: spec.channel,
+                    name: "Posts".into(),
+                    kind: 0,
+                    history: true,
+                }],
+            ),
+        );
+        let saved = rt.catalog.grant(spec).unwrap();
+        let mut live = [rt
+            .catalog
+            .control(&saved.id, 1, Control::Start, "test")
+            .unwrap()];
+        for id in ["10", "11"] {
+            rt.accept(&live[0],"MESSAGE_CREATE",&json!({"id":id,"channel_id":"2","author":{"id":"4"},
+                "content":"example","timestamp":"2026-01-01T00:00:00Z","mentions":[],"embeds":[],
+                "attachments":[{"id":id,"filename":"note.txt","size":3,"content_type":"text/plain"}]}),
+                |_,_|panic!("no lookup needed")).unwrap();
+        }
+        let mut attempts = 0;
+        rt.schedule(&mut live, |r, sub| {
+            let entries = r.catalog.pending(sub)?;
+            let mut batch = delivery::prepare(
+                &sub.id,
+                &entries,
+                &sub.spec.config,
+                crate::inbox::HostState::Idle,
+                now(),
+                "",
+                false,
+            )?
+            .unwrap();
+            batch.include_files(&sub.spec, |file, _, _, _| {
+                attempts += 1;
+                if attempts == 1 {
+                    return Ok(json!({"data":"YWJj"}));
+                }
+                r.accept(
+                    sub,
+                    "MESSAGE_DELETE",
+                    &json!({"channel_id":file.channel,"id":file.message}),
+                    Account::bot_get,
+                )?;
+                Err(Error::Conflict)
+            })?;
+            panic!("a conflicting batch must never be submitted")
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(live[0].state, State::Listening);
+        assert!(live[0].in_flight.is_none());
+        let remaining = rt.catalog.pending(&live[0]).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].key().message_id.to_string(), "10");
+    }
+
+    #[test]
     fn timed_collection_cannot_deliver_or_be_extended_by_an_agent() {
         use crate::control::{Caller, invoke};
         let r = Runtime::open(Account::synthetic(), true).unwrap();

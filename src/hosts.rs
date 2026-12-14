@@ -175,4 +175,12 @@ mod tests {
             assert_eq!(Host::resolve(invalid), Err(Failure::InvalidTarget));
         }
     }
+
+    #[test]
+    fn a_loaded_conversation_needs_only_its_id() {
+        let thread: Conversation =
+            serde_json::from_value(serde_json::json!({"id":"t","name":null,"cwd":null})).unwrap();
+        assert_eq!(thread.id, "t");
+        assert!(thread.name.is_none() && thread.cwd.is_none());
+    }
 }
