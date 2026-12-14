@@ -175,7 +175,9 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
             if request.op == "preview" {
                 if local {
                     let source = runtime.allowed(spec.guild, spec.channel)?;
-                    if (spec.selection.allow_history || spec.selection.message.is_some())
+                    if (spec.selection.allow_history
+                        || spec.selection.message.is_some()
+                        || spec.config.attachments.mode == crate::config::AttachmentMode::Automatic)
                         && !source.history
                     {
                         return Err(Error::Denied);

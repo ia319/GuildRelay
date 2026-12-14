@@ -201,7 +201,10 @@ impl Runtime {
             return Err(Error::Conflict);
         }
         let source = self.allowed(spec.guild, spec.channel)?;
-        if spec.selection.allow_history && !source.history {
+        if (spec.selection.allow_history
+            || spec.config.attachments.mode == crate::config::AttachmentMode::Automatic)
+            && !source.history
+        {
             return Err(Error::Denied);
         }
         if !matches!(source.kind, 0 | 5 | 10 | 11 | 15 | 16) {
@@ -738,7 +741,7 @@ impl Runtime {
             return Ok(());
         }
         let mut session = adapter.attach(&sub.spec.conversation, sub.last_turn.as_deref())?;
-        let Some(batch) = delivery::prepare(
+        let Some(mut batch) = delivery::prepare(
             &sub.id,
             &entries,
             &sub.spec.config,
@@ -750,6 +753,26 @@ impl Runtime {
         else {
             return Ok(());
         };
+        if sub.spec.config.attachments.mode == crate::config::AttachmentMode::Automatic {
+            batch.include_files(&sub.spec, |file, revision, size, mime| {
+                if !sub.owner.as_deref().is_some_and(&mut alive) {
+                    return Err(Error::Denied);
+                }
+                let (channel, message) = (file.channel, file.message);
+                match self.fetch_attachment(sub, file, Some((revision, size, mime))) {
+                    Err(Error::Access(access::Error::MessageGone)) => {
+                        self.accept(
+                            sub,
+                            "MESSAGE_DELETE",
+                            &json!({"channel_id":channel,"id":message}),
+                            Account::bot_get,
+                        )?;
+                        Err(Error::Conflict)
+                    }
+                    result => result,
+                }
+            })?;
+        }
         if !sub.owner.as_deref().is_some_and(alive) {
             return Err(Error::Denied);
         }

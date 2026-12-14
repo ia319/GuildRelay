@@ -47,6 +47,20 @@ fn invalid_configuration_never_silently_relaxes_a_filter() {
 }
 
 #[test]
+fn automatic_downloads_require_bounded_explicit_consent() {
+    for options in [
+        "",
+        "automatic_types=['*/*']",
+        "automatic_types=['text/plain']\nmax_bytes=0",
+        "automatic_types=['text/plain']\nmax_bytes=4194305",
+        "automatic_types=['image/png']\n[delivery]\nmode='on_demand'",
+    ] {
+        let config = format!("version=1\n[attachments]\nmode='automatic'\n{options}");
+        assert!(Config::parse(&config).is_err());
+    }
+}
+
+#[test]
 fn filters_combine_categories_and_exclusions_win() {
     let Change::Create(mut message) = baseline().change else {
         unreachable!()

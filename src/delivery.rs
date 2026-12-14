@@ -70,6 +70,79 @@ pub fn render(entry: &Entry) -> Option<Value> {
 }
 
 impl Batch {
+    /// Materialize only selected, still-authorized files. Reserve the failure
+    /// marker during batching so a full batch never turns into a fragment.
+    pub(crate) fn include_files(
+        &mut self,
+        spec: &crate::relay::Spec,
+        mut fetch: impl FnMut(
+            crate::attachment::FileRequest,
+            u64,
+            u64,
+            &str,
+        ) -> crate::relay::Result<Value>,
+    ) -> crate::relay::Result<()> {
+        use crate::{access, relay::Error};
+        let policy = &spec.config.attachments;
+        let mut bytes = u64::from(policy.max_bytes);
+        let mut attempts = 4;
+        // Base64 requires no JSON escaping. Reserve both added fields and
+        // retain the space saved by shortening the "not_selected" marker.
+        let overhead = json!({"encoding":"base64","data":""}).to_string().len();
+        let mut space = self
+            .budget
+            .saturating_sub(self.payload.to_string().len() + GUIDANCE.len() + spec.task.len() + 2);
+        let events = self.payload["events"]
+            .as_array_mut()
+            .ok_or(Error::Invalid)?;
+        for (event, (key, revision)) in events.iter_mut().zip(&self.receipt.revisions) {
+            let Some(files) = event["message"]["attachments"].as_array_mut() else {
+                continue;
+            };
+            for file in files {
+                let size = file["size"].as_u64().ok_or(Error::Invalid)?;
+                let Some(mime) = file["content_type"]
+                    .as_str()
+                    .and_then(|m| m.split(';').next())
+                    .filter(|t| policy.automatic_types.iter().any(|allowed| allowed == t))
+                else {
+                    continue;
+                };
+                if size > bytes
+                    || attempts == 0
+                    || size.div_ceil(3) * 4 + overhead as u64 > space as u64
+                {
+                    file["retrieval"] = json!("limit");
+                    continue;
+                }
+                attempts -= 1;
+                bytes -= size;
+                let request = crate::attachment::FileRequest {
+                    channel: key.channel_id,
+                    message: key.message_id,
+                    attachment: serde_json::from_value(file["id"].clone())?,
+                };
+                let snapshot = match fetch(request, *revision, size, mime) {
+                    Ok(value) => value,
+                    Err(Error::Access(access::Error::Network)) => {
+                        file["retrieval"] = json!("unavailable");
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let data = snapshot["data"].as_str().ok_or(Error::Invalid)?;
+                if data.len() as u64 != size.div_ceil(3) * 4 {
+                    return Err(Error::Invalid);
+                }
+                space -= data.len() + overhead;
+                file["retrieval"] = json!("included");
+                file["encoding"] = json!("base64");
+                file["data"] = json!(data);
+            }
+        }
+        Ok(())
+    }
+
     pub fn send(
         &self,
         receiver: &mut (impl Receiver + ?Sized),
@@ -172,7 +245,15 @@ pub fn prepare(
         if a != action || p.mode != first.mode || p.busy_policy != first.busy_policy {
             continue;
         }
-        let event = render(entry).expect("only pending entries were selected");
+        let mut event = render(entry).expect("only pending entries were selected");
+        if !manual
+            && config.attachments.mode == crate::config::AttachmentMode::Automatic
+            && let Some(files) = event["message"]["attachments"].as_array_mut()
+        {
+            for file in files {
+                file["retrieval"] = json!("not_selected");
+            }
+        }
         bytes += event.to_string().len() + usize::from(!revisions.is_empty());
         if bytes > budget {
             if revisions.is_empty() {
@@ -229,6 +310,66 @@ mod tests {
         let mut entry = Entry::new(input.key);
         entry.observe(config, input.clone());
         (entry, input)
+    }
+
+    #[test]
+    fn automatic_files_respect_scope_limits_and_revision_conflicts() {
+        let spec:crate::relay::Spec=serde_json::from_value(json!({"guild":"11","channel":"12","conversation":"analysis",
+            "config":{"version":1,"delivery":{"mode":"immediate"},
+                "attachments":{"mode":"automatic","automatic_types":["text/plain"],"max_bytes":3}}})).unwrap();
+        spec.validate().unwrap();
+        let (_, mut input) = item(&spec.config);
+        let Change::Create(ref mut m) = input.change else {
+            unreachable!()
+        };
+        m.attachments = serde_json::from_value(json!([
+            {"id":"1","filename":"other","size":1,"content_type":"image/png"},
+            {"id":"2","filename":"note","size":3,"content_type":"text/plain"},
+            {"id":"3","filename":"big","size":1,"content_type":"text/plain"}]))
+        .unwrap();
+        let time = input.received_at;
+        let mut entry = Entry::new(input.key);
+        entry.observe(&spec.config, input);
+        let entries = [entry];
+        let build = |manual| {
+            prepare(
+                "feed",
+                &entries,
+                &spec.config,
+                HostState::Idle,
+                time,
+                "",
+                manual,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let mut batch = build(false);
+        batch
+            .include_files(&spec, |req, rev, size, mime| {
+                assert_eq!(
+                    (req.attachment.to_string(), rev, size, mime),
+                    ("2".into(), 1, 3, "text/plain")
+                );
+                Ok(json!({"data":"YWJj"}))
+            })
+            .unwrap();
+        let parts = &batch.payload["events"][0]["message"]["attachments"];
+        assert_eq!(parts[0]["retrieval"], "not_selected");
+        assert_eq!(parts[1]["data"], "YWJj");
+        assert_eq!(parts[2]["retrieval"], "limit");
+        assert!(!build(true).payload.to_string().contains("retrieval"));
+        let mut changed = build(false);
+        assert!(
+            changed
+                .include_files(&spec, |_, _, _, _| Err(crate::relay::Error::Conflict))
+                .is_err()
+        );
+        let mut small = build(false);
+        small.budget = 128;
+        small
+            .include_files(&spec, |_, _, _, _| panic!("no room"))
+            .unwrap();
     }
 
     #[test]

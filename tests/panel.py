@@ -89,6 +89,10 @@ def local(page):
     page.get_by_label("Destination").select_option("thread")
     page.click("text=Filters and threads")
     page.get_by_label("Exclude keywords").fill("draft\nprivate")
+    page.click("text=Delivery rules and access")
+    page.get_by_role("combobox", name="Attachments",exact=True).select_option("automatic")
+    page.get_by_label("Automatic MIME types").fill("text/plain")
+    page.get_by_label("Automatic bytes").fill("4096")
     fits(page)
     page.click("text=Preview")
     page.wait_for_selector("text=Approve subscription")
@@ -98,6 +102,7 @@ def local(page):
     spec = page.evaluate("calls.find(v=>v.op==='apply').spec")
     assert spec["channel"] == "3" and spec["conversation"] == "thread"
     assert spec["config"]["filter"]["exclude_keywords"] == ["draft", "private"]
+    assert spec["config"]["attachments"] == {"mode":"automatic","automatic_types":["text/plain"],"max_bytes":4096}
     assert not page.evaluate("calls.some(v=>v.op==='start')")
     page.click("text=New subscription")
     page.get_by_label("Discord link").fill("https://discord.com/channels/1/2/6")

@@ -166,7 +166,17 @@ function edit(sub, draft) {
     { preserve: "Preserve", pause: "Pause", latest: "Keep latest" });
   const history = field(advanced, "Allow history reads", selection.allow_history || false);
   const attachments = field(advanced, "Attachments", config.attachments?.mode || "on_demand",
-    { on_demand: "On request", metadata_only: "Metadata only" });
+    { on_demand: "On request", metadata_only: "Metadata only", automatic: "Include approved files automatically" });
+  const types = field(advanced, "Automatic MIME types, one per line", (config.attachments?.automatic_types || []).join("\n"));
+  types.placeholder = "text/plain";
+  const fileBudget = field(advanced, "Automatic bytes per batch", config.attachments?.max_bytes || 65536);
+  fileBudget.max = 4194304;
+  attachments.onchange = () => {
+    const enabled = attachments.value === "automatic";
+    types.required = enabled;
+    types.parentNode.hidden = fileBudget.parentNode.hidden = !enabled;
+  };
+  attachments.onchange();
   const rules = field(advanced, "Ordered rules (JSON array)", JSON.stringify(config.rules || [], null, 2));
   const lines = input => input.value.split("\n").filter(line => line.trim());
   const preview = button("Preview", async () => {
@@ -192,7 +202,7 @@ function edit(sub, draft) {
         delivery: { mode: mode.value, busy_policy: busy.value, interval_seconds: Number(seconds.value),
           max_messages_per_batch: Number(count.value), max_input_tokens: Number(budget.value),
           max_pending_messages: Number(capacity.value), overflow: overflow.value },
-        attachments: { mode: attachments.value }, rules: ordered,
+        attachments: { mode: attachments.value, automatic_types: lines(types), max_bytes:Number(fileBudget.value) }, rules: ordered,
         scope: { include_public_threads: threads.checked, ignore_self: ignore.checked }
       }
     };

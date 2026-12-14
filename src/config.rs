@@ -165,10 +165,22 @@ pub enum Lifetime {
     FollowHost,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Attachments {
     pub mode: AttachmentMode,
+    pub automatic_types: Vec<String>,
+    pub max_bytes: u32,
+}
+
+impl Default for Attachments {
+    fn default() -> Self {
+        Self {
+            mode: AttachmentMode::OnDemand,
+            automatic_types: Vec::new(),
+            max_bytes: 65536,
+        }
+    }
 }
 
 #[derive(
@@ -179,6 +191,7 @@ pub enum AttachmentMode {
     #[default]
     OnDemand,
     MetadataOnly,
+    Automatic,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -237,6 +250,19 @@ impl Config {
         if self.lifecycle.auto_resume || self.scope.include_private_threads {
             return Err(invalid(
                 "automatic resume and inherited private threads are disabled",
+            ));
+        }
+        let files = &self.attachments;
+        if !(1..=crate::attachment::MAX_BYTES).contains(&u64::from(files.max_bytes))
+            || files
+                .automatic_types
+                .iter()
+                .any(|t| !crate::attachment::SUPPORTED.contains(&t.as_str()))
+            || (files.mode == AttachmentMode::Automatic
+                && (files.automatic_types.is_empty() || self.delivery.mode == Mode::OnDemand))
+        {
+            return Err(invalid(
+                "automatic downloads require automatic delivery, supported MIME types and a 1 to 4194304 byte limit",
             ));
         }
         for filter in std::iter::once(&self.filter).chain(self.rules.iter().map(|r| &r.filter)) {
