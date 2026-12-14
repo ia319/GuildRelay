@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.policy.outputs.windows }}
+      macos: ${{ steps.policy.outputs.macos }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the stable tag, main history and signing policy
+        id: policy
+        env:
+          WINDOWS: ${{ vars.SIGN_WINDOWS || 'false' }}
+          MACOS: ${{ vars.SIGN_MACOS || 'false' }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          python3 -B scripts/release.py --tag "$GITHUB_REF_NAME" check-tag
+          [[ "$WINDOWS" =~ ^(true|false)$ && "$MACOS" =~ ^(true|false)$ ]]
+          echo "windows=$WINDOWS" >> "$GITHUB_OUTPUT"
+          echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: validate
+    uses: ./.github/workflows/build.yml
+
+  prepare:
+    name: Prepare ${{ matrix.system }}
+    needs: [validate, build]
+    runs-on: ${{ matrix.runner }}
+    environment: release-${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: windows
+            runner: windows-2025
+            sign: ${{ needs.validate.outputs.windows }}
+          - system: macos
+            runner: macos-15
+            sign: ${{ needs.validate.outputs.macos }}
+          - system: linux
+            runner: ubuntu-24.04
+            sign: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.16'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-${{ matrix.system }}-*
+          path: incoming
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify unsigned packages
+        if: matrix.sign == 'false'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: python -B scripts/release.py --tag "$GITHUB_REF_NAME" prepare "$SYSTEM"
+      - name: Sign and verify both Windows executables
+        if: matrix.system == 'windows' && matrix.sign == 'true'
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: python -B scripts/release.py --tag "$GITHUB_REF_NAME" prepare windows --sign
+      - name: Sign and notarize both macOS packages
+        if: matrix.system == 'macos' && matrix.sign == 'true'
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+        run: python -B scripts/release.py --tag "$GITHUB_REF_NAME" prepare macos --sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepared-${{ matrix.system }}
+          path: outgoing/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prepared-*
+          path: outgoing
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify the complete set of native packages
+        run: python3 -B scripts/release.py --tag "$GITHUB_REF_NAME" verify
+      - name: Attest public release assets
+        if: github.event.repository.private == false
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: outgoing/*
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-release
+          path: outgoing/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [validate, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-release
+          path: assets
+          digest-mismatch: error
+      - name: Publish the verified files on the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS: ${{ needs.validate.outputs.windows }}
+          MACOS: ${{ needs.validate.outputs.macos }}
+        working-directory: assets
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          sha256sum --check --strict ./*.zip.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --notes "Windows signing: $WINDOWS. macOS signing and notarization: $MACOS." \
+            ./*.zip ./*.zip.sha256
