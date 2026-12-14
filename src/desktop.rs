@@ -60,10 +60,24 @@ fn open_link(link: &str) -> std::io::Result<()> {
             .current_dir(system)
             .spawn()?;
     }
-    #[cfg(target_os = "macos")]
-    Command::new("/usr/bin/open").arg(link).spawn()?;
-    #[cfg(target_os = "linux")]
-    Command::new("xdg-open").arg(link).spawn()?;
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "macos")]
+        let opener = "/usr/bin/open";
+        #[cfg(target_os = "linux")]
+        let opener = "xdg-open";
+        // Launchers may stay open during OAuth. Wait off the UI worker
+        // and never feed their output into the host's approval pipe.
+        let mut child = Command::new(opener)
+            .arg(link)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
     Ok(())
 }
 
