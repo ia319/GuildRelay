@@ -32,8 +32,39 @@ expected = {
     f"{plugin}/bin/{binary}", f"{plugin}/skills/discord/SKILL.md",
     f"{plugin}/schemas/observation.json", f"{plugin}/schemas/subscription.json",
 }
+
+
+def check_listing(package):
+    metadata = json.loads(package.read(f"{plugin}/plugin.json").decode("utf-8"))
+    index = json.loads(package.read(".agents/plugins/marketplace.json").decode("utf-8"))
+    interface = metadata["extensions"]["com.openai"]["interface"]
+    assert metadata["version"] == version and metadata["license"] == "MIT"
+    assert interface["developerName"] == metadata["author"]["name"]
+    assert interface["category"].strip() and interface["category"] == index["plugins"][0]["category"]
+    for field, limit in (("displayName", 30), ("shortDescription", 30), ("longDescription", 4000),
+                         ("developerName", 80)):
+        assert 0 < len(interface[field].strip()) <= limit, field
+    capabilities = interface["capabilities"]
+    assert isinstance(capabilities, list) and 0 < len(capabilities) <= 20
+    assert all(0 < len(item.strip()) <= 120 for item in capabilities)
+    prompts = interface["defaultPrompt"]
+    assert isinstance(prompts, list) and len(set(prompts)) == len(prompts) == 3
+    assert all(0 < len(item.strip()) <= 128 and "@" not in item for item in prompts)
+    for suffix, fill in (("", "#141414"), ("Dark", "#ffffff")):
+        assert interface["brandColor" + suffix].lower() == fill
+        for field in ("logo", "composerIcon"):
+            path = interface[field + suffix]
+            assert path.startswith("./assets/")
+            icon = ET.fromstring(package.read(f"{plugin}/{path[2:]}").decode("utf-8"))
+            assert icon.get("fill") == fill
+            assert icon.get("viewBox") == "0 0 1024 1024"
+            assert icon.find("{http://www.w3.org/2000/svg}path") is not None
+            assert icon.find("{http://www.w3.org/2000/svg}style") is None
+
+
 with zipfile.ZipFile(archive) as package:
     assert sorted(package.namelist()) == sorted(expected)
+    check_listing(package)
     for name in expected:
         raw = package.read(name)
         assert raw == (market / name).read_bytes()
@@ -57,19 +88,6 @@ with zipfile.ZipFile(archive) as package:
         if name.endswith(".json"):
             value = json.loads(text)
             assert isinstance(value, dict)
-            if name == f"{plugin}/plugin.json":
-                assert value["version"] == version
-                assert value["license"] == "MIT"
-                interface = value["extensions"]["com.openai"]["interface"]
-                for suffix, fill in (("", "#141414"), ("Dark", "#ffffff")):
-                    for field in ("logo", "composerIcon"):
-                        path = interface[field + suffix]
-                        assert path.startswith("./assets/")
-                        icon = ET.fromstring(package.read(f"{plugin}/{path[2:]}").decode("utf-8"))
-                        assert icon.get("fill") == fill
-                        assert icon.get("viewBox") == "0 0 1024 1024"
-                        assert icon.find("{http://www.w3.org/2000/svg}path") is not None
-                        assert icon.find("{http://www.w3.org/2000/svg}style") is None
             if "/schemas/" in name:
                 assert value["type"] == "object" and value["properties"] and value["required"]
 

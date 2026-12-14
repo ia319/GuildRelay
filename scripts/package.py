@@ -71,7 +71,7 @@ def marketplace_files(binary, manifests):
             "name": manifest["name"],
             "source": {"source": "local", "path": "./" + PLUGIN.as_posix()},
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-            "category": "Productivity",
+            "category": manifest["extensions"]["com.openai"]["interface"]["category"],
         }],
     }
     if sys.platform == "win32":
