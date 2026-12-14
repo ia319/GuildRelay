@@ -24,8 +24,11 @@ jobs:
       - name: Check line endings, formatting, lints and tests
         shell: bash
         run: bash scripts/check.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.16'
       - name: Check the native package
-        shell: pwsh
+        shell: bash
         run: |
-          ./scripts/package.ps1
-          python3 -X utf8 -B tests/package.py
+          python -B scripts/package.py
+          python -B tests/package.py

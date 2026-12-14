@@ -1,7 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "guild-relay",
-  "version": "0.1.0",
   "description": "Subscribe an authorized conversation to selected Discord messages.",
   "author": { "name": "ia319" },
   "license": "MIT",

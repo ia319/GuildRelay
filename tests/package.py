@@ -3,20 +3,25 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
+import tomllib
 import zipfile
 
 root = Path(__file__).resolve().parents[1] / "target"
 market = root / "marketplace"
-platform, launcher, binary = {
-    "win32": ("Windows", "GuildRelay.cmd", "guild-relay.exe"),
-    "darwin": ("macOS", "GuildRelay.command", "guild-relay"),
-    "linux": ("Linux", "GuildRelay.sh", "guild-relay"),
+system, launcher, binary = {
+    "win32": ("windows", "GuildRelay.cmd", "guild-relay.exe"),
+    "darwin": ("macos", "GuildRelay.command", "guild-relay"),
+    "linux": ("linux", "GuildRelay.sh", "guild-relay"),
 }[sys.platform]
-archive = root / f"GuildRelay-{platform}.zip"
-checksum = Path(str(archive) + ".sha256").read_text(encoding="utf-8").split()[0]
-assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum
+version = tomllib.loads((root.parent / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+machine = platform.machine().lower()
+arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+archive = root / "dist" / f"GuildRelay-{version}-{system}-{arch}.zip"
+checksum = archive.with_suffix(".zip.sha256").read_text(encoding="utf-8")
+assert checksum == f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
 plugin = "plugins/guild-relay"
 expected = {
     ".agents/plugins/marketplace.json", launcher,
@@ -41,6 +46,7 @@ with zipfile.ZipFile(archive) as package:
             value = json.loads(text)
             assert isinstance(value, dict)
             if name == f"{plugin}/plugin.json":
+                assert value["version"] == version
                 assert value["license"] == "MIT"
             if "/schemas/" in name:
                 assert value["type"] == "object" and value["properties"] and value["required"]
@@ -49,6 +55,7 @@ manifest = json.loads((market / plugin / "mcp.json").read_text(encoding="utf-8")
 server = manifest["mcpServers"]["guild-relay"]
 executable = server["command"].replace("${PLUGIN_ROOT}", str(market / plugin))
 assert Path(executable) == market / plugin / "bin" / binary
+assert subprocess.check_output([executable, "--version"], encoding="utf-8").strip() == f"GuildRelay {version}"
 env = {**os.environ, "GUILD_RELAY_HEADLESS": "1"}
 env.pop("CODEX_THREAD_ID", None)
 env.pop("GUILD_RELAY_READER", None)
@@ -62,6 +69,7 @@ def call_server(requests, environment):
     assert not output.stderr, output.stderr
     replies = [json.loads(line) for line in output.stdout.splitlines()]
     assert [reply["id"] for reply in replies] == [packet["id"] for packet in packets]
+    assert replies[0]["result"]["serverInfo"]["version"] == version
     return [reply["result"] for reply in replies[1:]]
 
 
