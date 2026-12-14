@@ -43,6 +43,7 @@ header, .bar, .brand, .actions, footer { display: flex; align-items: center; fle
 header, .bar { justify-content: space-between }
 header { padding: 23px clamp(18px, 3vw, 36px) }
 .brand { font-size: 19px; gap: 9px; letter-spacing: -.045em }
+.brand svg { width: 28px; height: 28px }
 #connection::before, article strong::before {
   content: ""; display: inline-block; vertical-align: 2px;
   margin-right: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
@@ -54,7 +55,7 @@ footer { justify-content: center; gap: 7px; padding: 18px 12px 28px; text-align:
 
 /* Center the first action even when the panel is embedded in a narrow view. */
 #setup { width: min(100%, 470px); text-align: center; margin: auto; padding-bottom: 20px }
-.courier { width: clamp(96px, 19vh, 130px); max-width: 60%; margin: 0 auto 16px }
+#setup > svg { width: clamp(86px, 16vh, 112px); max-width: 60%; margin: 0 auto 16px }
 #setupTitle { font-size: clamp(27px, 4vw, 35px); letter-spacing: -.045em; text-wrap: balance }
 #setupHint { font-size: 16px; line-height: 1.55; max-width: 392px; margin: 12px auto 26px; text-wrap: balance }
 #connect {
@@ -74,7 +75,7 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 3px }
 #setup details { border: 0; padding-top: 0; margin-top: 14px }
 #setup summary { width: fit-content; margin: 0 auto; padding: 7px; color: var(--muted); font-weight: 400 }
 #setup summary:hover { color: var(--ink) }
-#setup:has(details[open]) .courier { display: none }
+#setup:has(details[open]) > svg { display: none }
 ol { margin: 10px 0 0; padding: 18px 20px 18px 38px; border-radius: 16px; background: var(--soft) }
 li { padding-left: 4px }
 li::marker { color: var(--muted) }
@@ -141,7 +142,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 }
 @media (max-height: 530px) {
   header { padding-block: 12px }
-  .courier { width: 80px; margin-bottom: 12px }
+  #setup > svg { width: 72px; margin-bottom: 12px }
   #setup { padding-bottom: 0 }
   #setupHint { margin: 8px auto 16px }
   footer { padding-block: 12px }

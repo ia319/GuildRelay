@@ -30,7 +30,7 @@ The inbox combines message state and configuration. Storage calls the inbox for 
 
 [Agent discovery](agent-integration.md#find-a-discord-source) uses the selected account directly. A directory-only request opens no catalog or Gateway. A channel query skips threads. A thread query checks visible parents before fetching the server's active threads, then filters the response locally. Pagination bounds the agent response. Discord can return all channels or active threads in the selected server for each call. The query releases its working data without populating the listener caches.
 
-The [shared page](../ui/index.html) sends commands through the [MCP Apps bridge](../ui/bridges/mcp-apps.js) or the [local bridge](../ui/bridges/webview.js). Only the local window loads the [subscription editor](../ui/editor.js). Token entry uses a separate [credential document](../ui/credentials.html) and IPC handler. Display support and automatic delivery are independent capabilities.
+The [shared page](../ui/index.html) sends commands through the [MCP Apps bridge](../ui/bridges/mcp-apps.js) or the [local bridge](../ui/bridges/webview.js). Both views embed the [GuildRelay icon](../assets/guild-relay.svg) directly in the page. Only the local window loads the [subscription editor](../ui/editor.js). Token entry uses a separate [credential document](../ui/credentials.html) and IPC handler. Display support and automatic delivery are independent capabilities.
 
 ## Processing one observation
 

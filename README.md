@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/assets/guild-relay.svg" width="96" alt=""><br>
+  <img src="assets/guild-relay.svg" width="96" alt=""><br>
   GuildRelay
 </h1>
 

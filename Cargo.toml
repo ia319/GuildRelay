@@ -9,7 +9,7 @@ exclude = ["/tests", "/docs", "/scripts", "/.github"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tao", "dep:wry"]
+desktop = ["dep:tao", "dep:wry", "dep:gtk"]
 
 [dependencies]
 base64 = "=0.22.1"
@@ -38,11 +38,15 @@ wry = { version = "=0.58.2", optional = true, default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "=1.1.0"
 
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "=0.1.17"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus-secret-service-keyring-store = { version = "=1.1.0", features = ["crypto-rust"] }
+gtk = { version = "=0.19.0", optional = true }
 tao = { version = "=0.38.0", optional = true, default-features = false, features = ["rwh_06", "x11"] }
 wry = { version = "=0.58.2", optional = true, default-features = false, features = ["os-webview", "x11"] }
 

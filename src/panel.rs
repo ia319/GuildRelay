@@ -19,6 +19,7 @@ pub(crate) fn read(uri: &Value) -> Option<Value> {
         return None;
     }
     let html = include_str!("../ui/index.html")
+        .replace("<!-- brand -->", include_str!("../assets/guild-relay.svg"))
         .replace("/* styles */", include_str!("../ui/styles.css"))
         .replace("/* bridge */", include_str!("../ui/bridges/mcp-apps.js"))
         .replace("/* editor */", "")

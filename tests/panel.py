@@ -12,6 +12,7 @@ def asset(name):
 
 def document(bridge):
     return (asset("index.html")
+            .replace("<!-- brand -->", (ui.parent / "assets/guild-relay.svg").read_text(encoding="utf-8"))
             .replace("/* styles */", asset("styles.css"))
             .replace("/* bridge */", asset(f"bridges/{bridge}.js"))
             .replace("/* editor */", asset("editor.js") if bridge == "webview" else "")
@@ -45,6 +46,9 @@ def local(page):
     }""")
     page.set_content(document("webview"))
     page.wait_for_selector("#connect")
+    for selector in (".brand svg", "#setup > svg"):
+        assert page.locator(selector).is_visible()
+        assert page.locator(selector).evaluate("svg => svg.getBBox().width > 0")
     assert page.evaluate("calls.map(v=>v.op)") == ["status"]
     assert page.locator("[type=password]").count() == 0
     assert page.get_by_role("button", name="Connect bot", exact=True).is_visible()

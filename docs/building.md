@@ -8,7 +8,7 @@ If you already have a ZIP, follow the [installation guide](installation.md).
 
 Install Git and stable Rust with `rustup`. The [toolchain file](../rust-toolchain.toml) requests `rustfmt` and Clippy. Desktop dependencies require Rust 1.92 or newer. Building the bundled SQLCipher and OpenSSL libraries requires a C toolchain, Make and a full Perl installation.
 
-- **Windows** — Install the Visual Studio C++ desktop tools, Windows SDK and native Perl such as [Strawberry Perl](https://strawberryperl.com/). If Git Bash selects its bundled Perl, set `OPENSSL_SRC_PERL` to the full path of the native `perl.exe`.
+- **Windows** — Install the Visual Studio C++ desktop tools, the Windows SDK with `rc.exe` and native Perl such as [Strawberry Perl](https://strawberryperl.com/). If Git Bash selects its bundled Perl, set `OPENSSL_SRC_PERL` to the full path of the native `perl.exe`.
 - **macOS** — Install the Xcode Command Line Tools.
 - **Linux** — Install `pkg-config` and the development files for D-Bus, GTK 3 and WebKitGTK 4.1. On Debian or Ubuntu, use `pkg-config`, `libdbus-1-dev`, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`. The package test uses `readelf` from `binutils` to check dynamic D-Bus linkage.
 
@@ -24,6 +24,8 @@ Run `cargo build --locked --release` in PowerShell or a Unix shell. Use the comm
 The version output should match `package.version` in [Cargo.toml](../Cargo.toml). To inspect commands and options, replace `--version` with `--help`.
 
 For a build without the desktop window, run `cargo build --locked --release --no-default-features`. The CLI and embedded MCP resource remain available. Both builds use the same output path.
+
+The panel embeds the [shared SVG](../assets/guild-relay.svg). Windows embeds the [multi-size ICO](../assets/guild-relay.ico) in the executable. Linux uses the [PNG](../assets/guild-relay.png) for GTK windows. Building from source requires no image conversion tools.
 
 ## Build the local package
 

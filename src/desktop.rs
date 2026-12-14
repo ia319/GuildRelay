@@ -211,6 +211,7 @@ fn isolated<'a>(context: &'a mut WebContext, html: &str) -> WebViewBuilder<'a> {
 
 fn local_page() -> String {
     include_str!("../ui/index.html")
+        .replace("<!-- brand -->", include_str!("../assets/guild-relay.svg"))
         .replace("/* bridge */", include_str!("../ui/bridges/webview.js"))
         .replace("/* editor */", include_str!("../ui/editor.js"))
         .replace("/* app */", include_str!("../ui/app.js"))
@@ -222,10 +223,31 @@ fn build_view(
 ) -> Result<WebView, Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     {
+        use gtk::{gdk_pixbuf::Pixbuf, prelude::GtkWindowExt};
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
+        let icon = Pixbuf::from_read(std::io::Cursor::new(
+            include_bytes!("../assets/guild-relay.png").as_slice(),
+        ))?;
+        window.gtk_window().set_icon(Some(&icon));
         let container = window.default_vbox().ok_or("Missing GTK container")?;
         Ok(builder.build_gtk(container)?)
+    }
+    #[cfg(windows)]
+    {
+        use tao::{
+            dpi::PhysicalSize,
+            platform::windows::{IconExtWindows, WindowExtWindows},
+            window::Icon,
+        };
+        window.set_window_icon(Some(Icon::from_resource(
+            1,
+            Some(PhysicalSize::new(32, 32)),
+        )?));
+        window.set_taskbar_icon(Some(Icon::from_resource(
+            1,
+            Some(PhysicalSize::new(64, 64)),
+        )?));
     }
     #[cfg(not(target_os = "linux"))]
     Ok(builder.build(window)?)
