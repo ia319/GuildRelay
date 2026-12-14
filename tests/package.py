@@ -7,6 +7,7 @@ import platform
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 import zipfile
 
 root = Path(__file__).resolve().parents[1] / "target"
@@ -27,6 +28,7 @@ expected = {
     ".agents/plugins/marketplace.json", launcher,
     f"{plugin}/LICENSE", f"{plugin}/plugin.json", f"{plugin}/mcp.json",
     f"{plugin}/THIRD-PARTY-NOTICES.txt",
+    f"{plugin}/assets/logo.svg", f"{plugin}/assets/logo-dark.svg",
     f"{plugin}/bin/{binary}", f"{plugin}/skills/discord/SKILL.md",
     f"{plugin}/schemas/observation.json", f"{plugin}/schemas/subscription.json",
 }
@@ -58,6 +60,16 @@ with zipfile.ZipFile(archive) as package:
             if name == f"{plugin}/plugin.json":
                 assert value["version"] == version
                 assert value["license"] == "MIT"
+                interface = value["extensions"]["com.openai"]["interface"]
+                for suffix, fill in (("", "#141414"), ("Dark", "#ffffff")):
+                    for field in ("logo", "composerIcon"):
+                        path = interface[field + suffix]
+                        assert path.startswith("./assets/")
+                        icon = ET.fromstring(package.read(f"{plugin}/{path[2:]}").decode("utf-8"))
+                        assert icon.get("fill") == fill
+                        assert icon.get("viewBox") == "0 0 1024 1024"
+                        assert icon.find("{http://www.w3.org/2000/svg}path") is not None
+                        assert icon.find("{http://www.w3.org/2000/svg}style") is None
             if "/schemas/" in name:
                 assert value["type"] == "object" and value["properties"] and value["required"]
 
@@ -94,6 +106,7 @@ tools, panel, fallback = call_server([
 assert [tool["name"] for tool in tools["tools"]] == ["guild_relay", "guild_relay_panel"]
 html = panel["contents"][0]["text"]
 assert "ui/initialize" in html and "window.ipc" not in html
+assert html.count((root.parent / "assets/guild-relay.svg").read_text(encoding="utf-8")) == 2
 assert fallback["structuredContent"]["reason"] == "headless_host"
 
 skill = (market / plugin / "skills/discord/SKILL.md").read_text(encoding="utf-8")

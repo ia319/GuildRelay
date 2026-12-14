@@ -31,7 +31,7 @@ The panel embeds the [shared SVG](../assets/guild-relay.svg). Windows embeds the
 
 Build on the target operating system and CPU architecture. Use Python 3.11 or newer. The packager and package tests use the Python standard library. Substitute `python3` for `python` if needed.
 
-1. Run `python -B scripts/package.py`. The [packaging script](../scripts/package.py) builds the desktop executable, generates the schemas and bundles the [`$discord` skill](../plugins/codex/skills/discord/SKILL.md), MCP configuration and [MIT license](../LICENSE).
+1. Run `python -B scripts/package.py`. The [packaging script](../scripts/package.py) builds the desktop executable, generates the schemas and bundles the [`$discord` skill](../plugins/codex/skills/discord/SKILL.md), MCP configuration and [MIT license](../LICENSE). It generates light and dark variants of the shared SVG for the Codex plugin listing and composer.
 2. Run `python -B tests/package.py`. The [package test](../tests/package.py) verifies the checksum, compares the archive with the generated files and checks the packaged MCP server, panel fallback and discovery permissions offline.
 
 | Output | Purpose |

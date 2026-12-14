@@ -31,6 +31,7 @@ def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None)
         package.writestr(plugin + "bin/guild-relay" + (".exe" if windows else ""), data)
         package.writestr(plugin + "plugin.json", json.dumps({"name": "guild-relay", "version": version}))
         for name in ("LICENSE", "mcp.json", "THIRD-PARTY-NOTICES.txt", "skills/discord/SKILL.md",
+                     "assets/logo.svg", "assets/logo-dark.svg",
                      "schemas/observation.json", "schemas/subscription.json"):
             package.writestr(plugin + name, "fixture")
         package.writestr(artifacts.LAUNCHERS[system], "fixture")

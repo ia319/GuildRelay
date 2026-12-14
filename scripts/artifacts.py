@@ -53,6 +53,7 @@ def verify_archive(path, system, arch):
         expected = {".agents/plugins/marketplace.json", LAUNCHERS[system], executable}
         expected.update(f"{PLUGIN.as_posix()}/{name}" for name in (
             "plugin.json", "mcp.json", "LICENSE", "THIRD-PARTY-NOTICES.txt",
+            "assets/logo.svg", "assets/logo-dark.svg",
             "schemas/observation.json", "schemas/subscription.json", "skills/discord/SKILL.md",
         ))
         if sorted(package.namelist()) != sorted(expected):

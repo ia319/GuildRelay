@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 
 from artifacts import LAUNCHERS, PLUGIN, ROOT, SPEC, VERSION, archive_name, binary_target, checksum, verify_archive
@@ -45,6 +46,19 @@ def build():
     return binary, manifests
 
 
+def plugin_icons():
+    # Codex selects the theme asset itself. Freeze the fill so a system
+    # color preference cannot override the host's choice.
+    namespace = "http://www.w3.org/2000/svg"
+    ET.register_namespace("", namespace)
+    icon = ET.fromstring((ROOT / "assets/guild-relay.svg").read_text(encoding="utf-8"))
+    for style in icon.findall(f"{{{namespace}}}style"):
+        icon.remove(style)
+    for filename, fill in (("logo.svg", "#141414"), ("logo-dark.svg", "#ffffff")):
+        icon.set("fill", fill)
+        yield PLUGIN / "assets" / filename, ET.tostring(icon, encoding="unicode") + "\n"
+
+
 def marketplace_files(binary, manifests):
     template = ROOT / "plugins/codex"
     manifest = json.loads((template / "plugin.json").read_text(encoding="utf-8"))
@@ -74,6 +88,7 @@ def marketplace_files(binary, manifests):
         PLUGIN / "skills/discord/SKILL.md": (template / "skills/discord/SKILL.md").read_text(encoding="utf-8"),
         PLUGIN / "bin" / BINARY: binary.read_bytes(),
     }
+    files.update(plugin_icons())
     for kind in ("observation", "subscription"):
         schema = json.loads(subprocess.check_output([binary, "schema", kind], encoding="utf-8"))
         if schema.get("type") != "object":
