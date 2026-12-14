@@ -3,7 +3,7 @@
 use guild_relay::{
     access::Account,
     control::{self, Caller},
-    relay::{self, State},
+    relay,
     runtime::Runtime,
 };
 use serde::Deserialize;
@@ -69,7 +69,7 @@ fn open_link(link: &str) -> std::io::Result<()> {
 
 fn connect(runtime: &mut Option<Runtime>, input: &str) -> relay::Result<()> {
     if let Some(r) = runtime
-        && r.list(None)?.iter().any(|s| s.state == State::Listening)
+        && r.owns_listeners()?
     {
         return Err(relay::Error::Conflict);
     }
@@ -77,6 +77,13 @@ fn connect(runtime: &mut Option<Runtime>, input: &str) -> relay::Result<()> {
     let account = Account::connect(token, open_link)?;
     let session = Runtime::open(account.clone(), !save)?;
     if save {
+        if session
+            .list(None)?
+            .iter()
+            .any(|s| s.state == relay::State::Listening)
+        {
+            return Err(relay::Error::Conflict);
+        }
         account.save()?;
     }
     *runtime = Some(session);

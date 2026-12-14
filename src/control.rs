@@ -42,6 +42,7 @@ pub struct Request {
     pub id: Option<String>,
     pub version: Option<i64>,
     pub guild: Option<crate::message::Id>,
+    pub bot_id: Option<crate::message::Id>,
     pub link: Option<String>,
     pub spec: Option<Spec>,
     pub receipt: Option<crate::delivery::Receipt>,
@@ -64,6 +65,28 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
     let Ok(scope) = caller.scope() else {
         return Ok(handoff("missing_host_identity", "open_local_panel"));
     };
+    if scope.is_some()
+        && (request.bot_id.is_some() || matches!(request.op.as_str(), "profiles" | "select_bot"))
+    {
+        return Err(Error::Denied);
+    }
+    match request.op.as_str() {
+        "profiles" => return Ok(json!({"profiles":Account::profiles()?})),
+        "select_bot" => {
+            let bot = request.bot_id.ok_or(Error::Invalid)?;
+            if crate::profiles::launcher_bot()?.is_some_and(|id| id != bot) {
+                return Err(Error::Denied);
+            }
+            if let Some(current) = runtime
+                && (current.temporary || current.owns_listeners()?)
+            {
+                return Err(Error::Conflict);
+            }
+            *runtime = Some(Runtime::open(Account::saved_for(bot)?, false)?);
+            return Ok(json!({"bot_id":bot}));
+        }
+        _ => {}
+    }
     if request.op == "collect" && scope.is_some() {
         return Err(Error::Denied);
     }
@@ -87,10 +110,17 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
         let account = match Account::saved() {
             Ok(account) => account,
             Err(crate::access::Error::NotConnected) => {
-                return Ok(handoff("bot_not_connected", "open_connection_panel"));
+                let mut action = handoff("bot_not_connected", "open_connection_panel");
+                if scope.is_none() && request.op == "status" {
+                    action["saved_bots"] = json!(Account::profiles().is_ok_and(|v| !v.is_empty()));
+                }
+                return Ok(action);
             }
             Err(crate::access::Error::InvalidCredential) => {
                 return Ok(handoff("invalid_saved_connection", "open_local_panel"));
+            }
+            Err(crate::access::Error::Identity) => {
+                return Ok(handoff("invalid_bot_id", "check_launcher"));
             }
             Err(_) => {
                 return Ok(handoff(
@@ -119,7 +149,7 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
             if !current.current_credentials()? {
                 return Err(Error::Conflict);
             }
-            Account::forget()?;
+            current.account.forget_selected()?;
         }
         *runtime = None;
         return Ok(json!({"status":"disconnected"}));
@@ -541,6 +571,20 @@ mod tests {
                 .iter()
                 .all(|p| p["wake_up"] == false && p["native_queue"] == false)
         );
+    }
+
+    #[test]
+    fn an_agent_cannot_enumerate_or_switch_local_bots() {
+        let mut runtime = Some(Runtime::open(Account::synthetic(), true).unwrap());
+        let caller = Caller::Agent(Some("feed".to_owned()));
+        for input in [
+            json!({"op":"profiles"}),
+            json!({"op":"select_bot","bot_id":"2"}),
+            json!({"op":"status","bot_id":"2"}),
+        ] {
+            assert_eq!(invoke(&mut runtime, &caller, input)["status"], "error");
+        }
+        assert_eq!(runtime.unwrap().account.bot.to_string(), "1");
     }
 
     #[test]

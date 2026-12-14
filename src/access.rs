@@ -62,7 +62,7 @@ pub(crate) fn random_key() -> Result<Zeroizing<[u8; 32]>> {
 }
 
 #[cfg(windows)]
-fn credential(name: &str) -> Result<keyring_core::Entry> {
+pub(crate) fn credential(name: &str) -> Result<keyring_core::Entry> {
     use std::sync::Arc;
     let store: Arc<keyring_core::CredentialStore> =
         windows_native_keyring_store::Store::new().map_err(|_| Error::Credential)?;
@@ -76,7 +76,7 @@ fn credential(name: &str) -> Result<keyring_core::Entry> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn credential(name: &str) -> Result<keyring_core::Entry> {
+pub(crate) fn credential(name: &str) -> Result<keyring_core::Entry> {
     #[cfg(target_os = "macos")]
     use apple_native_keyring_store::keychain::Store;
     #[cfg(target_os = "linux")]
@@ -87,7 +87,7 @@ fn credential(name: &str) -> Result<keyring_core::Entry> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn credential(_: &str) -> Result<keyring_core::Entry> {
+pub(crate) fn credential(_: &str) -> Result<keyring_core::Entry> {
     Err(Error::Credential)
 }
 
@@ -193,7 +193,7 @@ pub struct Account {
 
 impl Account {
     pub(crate) fn matches_saved(&self) -> Result<bool> {
-        Self::saved().map(|saved| {
+        Self::saved_for(self.bot).map(|saved| {
             self.bot == saved.bot
                 && self.user == saved.user
                 && self.token == saved.token
@@ -207,8 +207,8 @@ impl Account {
             bot: "1".to_owned().try_into().unwrap(),
             user: "2".to_owned().try_into().unwrap(),
             name: "Test bot".into(),
-            token: Zeroizing::new(String::new()),
-            bearer: Zeroizing::new(String::new()),
+            token: Zeroizing::new("synthetic".into()),
+            bearer: Zeroizing::new("offline".into()),
             http: agent(),
         }
     }
@@ -271,6 +271,9 @@ impl Account {
                 .call(),
         )?;
         let bot_id = parse_id(&bot["id"])?;
+        if crate::profiles::launcher_bot()?.is_some_and(|id| id != bot_id) {
+            return Err(Error::Identity);
+        }
         if bot["bot"] != true {
             return Err(Error::Unauthorized);
         }
@@ -391,14 +394,7 @@ impl Account {
         )
     }
 
-    pub fn save(&self) -> Result<()> {
-        let _guard = credential_guard()?;
-        let entry = credential("discord")?;
-        match Self::saved() {
-            Ok(old) if old.user != self.user || old.bot != self.bot => return Err(Error::Identity),
-            Ok(_) | Err(Error::NotConnected) => {}
-            Err(error) => return Err(error),
-        }
+    pub(crate) fn write_to(&self, entry: &keyring_core::Entry) -> Result<()> {
         let secret = Zeroizing::new(
             serde_json::to_vec(&(
                 self.bot,
@@ -411,13 +407,11 @@ impl Account {
         );
         entry.set_secret(&secret).map_err(|_| Error::Credential)
     }
-    pub fn saved() -> Result<Self> {
-        let stored = Zeroizing::new(credential("discord")?.get_secret().map_err(
-            |error| match error {
-                keyring_core::Error::NoEntry => Error::NotConnected,
-                _ => Error::Credential,
-            },
-        )?);
+    pub(crate) fn read_from(entry: &keyring_core::Entry) -> Result<Self> {
+        let stored = Zeroizing::new(entry.get_secret().map_err(|error| match error {
+            keyring_core::Error::NoEntry => Error::NotConnected,
+            _ => Error::Credential,
+        })?);
         Self::decode(&stored)
     }
 
@@ -435,11 +429,6 @@ impl Account {
             bearer: Zeroizing::new(bearer),
             http: agent(),
         })
-    }
-    pub fn forget() -> Result<()> {
-        credential("discord")?
-            .delete_credential()
-            .map_err(|_| Error::Credential)
     }
 }
 

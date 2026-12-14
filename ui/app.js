@@ -69,18 +69,32 @@ async function connect() {
   await refresh();
 }
 
+async function chooseBot() {
+  const { profiles } = await request("profiles");
+  const choices = profiles.map(profile => button(profile.name + " · " + profile.id, async () => {
+    await request("select_bot", {bot_id:profile.id});
+    selected = undefined;
+    sheet.close();
+    await refresh();
+  }));
+  show("Choose a saved bot", ...(choices.length ? choices : [node("p","No other saved bots found.")]));
+}
+
 function settings() {
   const active = snapshot.subscriptions.some(row => row.subscription.state === "listening");
+  const owned = snapshot.subscriptions.some(row => row.owned_here && row.subscription.state === "listening");
   show("Connection", node("h3", snapshot.bot), node("p", snapshot.temporary ?
     "Session only. Closing this window clears this session’s data." :
     "Saved in your system credential store. Forgetting the connection keeps encrypted subscriptions on this computer."),
     node("p", active ? "Stop monitoring before changing the connection." :
     "You can revoke access separately in Discord under Authorized Apps."));
+  if (!owned && !snapshot.temporary) {
+    el("body").append(button("Choose a saved bot", chooseBot), button(active ? "Add a bot" : "Add or update a bot", connect));
+  }
   if (active) return;
-  el("body").append(button("Update connection", connect));
   const label = snapshot.temporary ? "Disconnect session" : "Forget connection";
   el("body").append(button(label, () => show(label,
-    node("p", snapshot.temporary ? "Discard all session data?" : "Remove the saved Discord credentials from this PC?"),
+    node("p", snapshot.temporary ? "Discard all session data?" : "Remove the saved credentials for " + snapshot.bot + " (" + snapshot.bot_id + ") from this computer?"),
     button(label, async () => {
       await request("forget");
       sheet.close();
@@ -271,6 +285,7 @@ async function refresh() {
     el("connectLabel").textContent = bridge.local ? (locked ? "Use a temporary session" : "Connect bot") : "Open locally";
     el("setup").querySelector("details").hidden = locked || noTarget;
     el("removeInvalid").hidden = !invalid || !bridge.local;
+    el("savedBots").hidden = ready || !bridge.local || !data.saved_bots;
     if (invalid) {
       el("setupTitle").textContent = "Saved connection is unreadable";
       el("setupHint").textContent = "Remove the invalid credential locally before saving a new connection. Encrypted subscriptions stay on this PC.";
@@ -314,6 +329,7 @@ sheet.onclose = () => {
   }
 };
 action(el("account"), settings);
+action(el("savedBots"), chooseBot);
 action(el("connect"), connect);
 action(el("removeInvalid"), () => confirmChange("Remove invalid connection",
   "Remove the unreadable Discord credential from this computer? You will need to reconnect.", async () => {

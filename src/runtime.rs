@@ -114,6 +114,15 @@ impl Runtime {
         Ok(())
     }
 
+    pub fn owns_listeners(&self) -> Result<bool> {
+        Ok(self.guard.is_some()
+            && self
+                .catalog
+                .list(None)?
+                .iter()
+                .any(|s| s.owner.as_ref() == Some(&self.owner)))
+    }
+
     pub fn list(&self, conversation: Option<&str>) -> Result<Vec<Subscription>> {
         let mut subs = self.catalog.list(conversation)?;
         for sub in &mut subs {

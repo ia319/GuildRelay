@@ -31,6 +31,8 @@ def local(page):
         const {id,input} = JSON.parse(raw);
         calls.push(input);
         const reply = {
+          profiles:{profiles:[{name:'Demo',id:'7'},{name:'Second bot',id:'8'}]},
+          select_bot:{status:'ok',bot_id:input.bot_id},
           status:response, guilds:{guilds:[['1','Workshop']]},
           channels:{channels:[{id:'2',name:'news'}],threads:[{parent_id:'2',id:'3',name:'Updates'}]},
           targets:{targets:[{id:'thread',name:'Research'}]},
@@ -80,6 +82,10 @@ def local(page):
     }""")
     page.wait_for_selector("#overview")
     assert not page.locator("#privacy").is_visible()
+    page.click("#account")
+    page.get_by_role("button", name="Choose a saved bot").click()
+    page.get_by_role("button", name="Second bot · 8").click()
+    assert page.evaluate("calls.find(v=>v.op==='select_bot')") == {"op":"select_bot","bot_id":"8"}
     assert page.locator("img").count() == 0
     fits(page)
     page.click("text=New subscription")

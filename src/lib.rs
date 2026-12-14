@@ -12,6 +12,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod message;
 mod panel;
+mod profiles;
 pub mod relay;
 pub mod routing;
 pub mod runtime;
