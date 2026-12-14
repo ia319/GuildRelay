@@ -1,23 +1,19 @@
 """Build the native GuildRelay marketplace and a versioned release archive."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
-import tomllib
 import zipfile
 
+from artifacts import LAUNCHERS, PLUGIN, ROOT, SPEC, VERSION, archive_name, binary_target, checksum, verify_archive
 from notices import notices
 
-ROOT = Path(__file__).resolve().parents[1]
-SPEC = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]
-VERSION = SPEC["version"]
 MARKET = ROOT / "target/marketplace"
 DIST = ROOT / "target/dist"
-PLUGIN = Path("plugins/guild-relay")
-LAUNCHER = {"win32": "GuildRelay.cmd", "darwin": "GuildRelay.command", "linux": "GuildRelay.sh"}[sys.platform]
+SYSTEM = {"win32": "windows", "darwin": "macos", "linux": "linux"}[sys.platform]
+LAUNCHER = LAUNCHERS[SYSTEM]
 BINARY = "guild-relay.exe" if sys.platform == "win32" else "guild-relay"
 
 
@@ -102,20 +98,16 @@ def assemble(files):
 
 
 def archive(files):
-    host = subprocess.check_output(["rustc", "-vV"], encoding="utf-8", cwd=ROOT)
-    triple = next(line[6:] for line in host.splitlines() if line.startswith("host: "))
-    arch = triple.split("-")[0]
-    platform = {"win32": "windows", "linux": "linux", "darwin": "macos"}[sys.platform]
-    if arch not in ("x86_64", "aarch64"):
-        raise ValueError(f"Unsupported Rust host: {triple}")
+    system, arch = binary_target(files[PLUGIN / "bin" / BINARY])
+    if system != SYSTEM:
+        raise ValueError("Build the package on its target operating system")
     DIST.mkdir(parents=True, exist_ok=True)
-    path = DIST / f"GuildRelay-{VERSION}-{platform}-{arch}.zip"
+    path = DIST / archive_name(system, arch)
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as package:
         for name in sorted(files):
             package.write(MARKET / name, name.as_posix())
-    with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    path.with_suffix(".zip.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8", newline="\n")
+    path.with_suffix(".zip.sha256").write_text(checksum(path), encoding="utf-8", newline="\n")
+    verify_archive(path, system, arch)
     return path
 
 
