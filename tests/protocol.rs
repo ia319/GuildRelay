@@ -95,22 +95,27 @@ fn directory_queries_require_launcher_permission_and_strict_arguments() {
     }
     // The invalid bot prevents any credential or network access. Only the
     // valid query should reach profile selection.
-    let replies = run(
-        Some("1"),
-        &[
-            json!({"op":"guilds","bot_id":"3"}),
-            json!({"op":"guilds","after":10}),
-            json!({"op":"guilds","limit":0}),
-            json!({"op":"channels","guild":"3","limit":101}),
-            json!({"op":"channels","guild":"3","channel":"4"}),
-            json!({"op":"threads"}),
-            json!({"op":"threads","guild":"3","channel":"0"}),
-            json!({"op":"threads","guild":"3","channel":"4","limit":100}),
-        ],
-    );
+    let malformed = "invalid request or subscription data";
+    let invalid = "invalid request";
+    let cases = [
+        (json!({"op":"guilds","bot_id":"3"}), malformed),
+        (json!({"op":"guilds","after":10}), malformed),
+        (json!({"op":"guilds","limit":0}), invalid),
+        (json!({"op":"channels","guild":"3","limit":101}), invalid),
+        (json!({"op":"channels","guild":"3","channel":"4"}), invalid),
+        (json!({"op":"threads"}), invalid),
+        (json!({"op":"threads","guild":"3","channel":"0"}), malformed),
+    ];
+    let mut inputs: Vec<_> = cases.iter().map(|(input, _)| input.clone()).collect();
+    inputs.push(json!({"op":"threads","guild":"3","channel":"4","limit":100}));
+    let replies = run(Some("1"), &inputs);
     let (valid, rejected) = replies.split_last().unwrap();
+    assert_eq!(valid["status"], "needs_user_action");
     assert_eq!(valid["reason"], "invalid_bot_id");
-    assert!(rejected.iter().all(|r| r["status"] == "error"));
+    for ((input, reason), reply) in cases.iter().zip(rejected) {
+        assert_eq!(reply["status"], "error", "{input}");
+        assert_eq!(reply["reason"], *reason, "{input}");
+    }
 }
 
 #[test]
