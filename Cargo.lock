@@ -994,6 +994,7 @@ dependencies = [
  "chrono",
  "getrandom 0.4.3",
  "keyring-core",
+ "regex",
  "rpassword",
  "rusqlite",
  "schemars",

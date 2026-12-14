@@ -182,6 +182,43 @@ impl Runtime {
         self.apply(spec, None, Account::bot_get)
     }
 
+    /// Project only fields needed by this binding. A REST snapshot often
+    /// lacks the member that a Gateway creation includes.
+    pub(crate) fn project_message(
+        &self,
+        spec: &Spec,
+        data: &mut Value,
+        fetch: fn(&Account, &str) -> access::Result<Value>,
+    ) -> Result<()> {
+        spec.selection.project(data);
+        let member = data["member"].take();
+        if spec.config.role_filters().next().is_none() || !data["webhook_id"].is_null() {
+            return Ok(());
+        }
+        let roles = if let Some(roles) = member.get("roles") {
+            roles.clone()
+        } else if let Some(author) = data["author"].get("id") {
+            let author: Id = serde_json::from_value(author.clone())?;
+            let mut member = fetch(
+                &self.account,
+                &format!("guilds/{}/members/{author}", spec.guild),
+            )?;
+            if member["user"]["id"] != author.to_string() {
+                return Err(Error::Denied);
+            }
+            member["roles"].take()
+        } else {
+            return Ok(());
+        };
+        let mut roles: Vec<Id> = serde_json::from_value(roles)?;
+        roles.push(spec.guild);
+        roles.retain(|r| spec.config.role_filters().any(|wanted| wanted == r));
+        roles.sort_unstable_by_key(|role| role.to_string());
+        roles.dedup();
+        data["member"] = json!({"roles":roles});
+        Ok(())
+    }
+
     /// A local edit keeps the grant's routing key. Approved changes discard
     /// retained data so pending bodies cannot bypass a narrower filter.
     pub(crate) fn apply(
@@ -225,7 +262,7 @@ impl Runtime {
             {
                 return Err(Error::Denied);
             }
-            spec.selection.project(&mut message);
+            self.project_message(&spec, &mut message, fetch)?;
             let channel = crate::discord::Channel {
                 guild: spec.guild,
                 channel: spec.channel,
@@ -331,7 +368,7 @@ impl Runtime {
             {
                 return Err(Error::Denied);
             }
-            sub.spec.selection.project(&mut data);
+            self.project_message(&sub.spec, &mut data, Account::bot_get)?;
             let source = crate::discord::Channel {
                 channel: key.channel_id,
                 ..sub.source()
@@ -661,7 +698,33 @@ impl Runtime {
             return Ok(());
         }
         let mut raw = data.clone();
-        sub.spec.selection.project(&mut raw);
+        if matches!(kind, "MESSAGE_CREATE" | "MESSAGE_UPDATE") {
+            if kind == "MESSAGE_UPDATE" && sub.spec.config.role_filters().next().is_some() {
+                // An edit can omit its author. Resolve only a previously enrolled
+                // message, never a member from an unrelated or pre-start edit.
+                let key = crate::message::MessageKey {
+                    bot_id: sub.bot,
+                    guild_id: sub.spec.guild,
+                    channel_id: channel,
+                    message_id: serde_json::from_value(raw["id"].clone())?,
+                };
+                let Some(prior) = self.catalog.store.lookup(&sub.at(channel), key)? else {
+                    return Ok(());
+                };
+                if let Some(message) = prior.message() {
+                    match message.author {
+                        crate::message::Author::User { id }
+                        | crate::message::Author::Bot { id } => raw["author"] = json!({"id":id}),
+                        crate::message::Author::Webhook { webhook_id } => {
+                            raw["webhook_id"] = json!(webhook_id)
+                        }
+                    }
+                } else {
+                    raw["author"] = Value::Null;
+                }
+            }
+            self.project_message(&sub.spec, &mut raw, fetch)?;
+        }
         let mut events = crate::discord::Channel {
             channel,
             ..sub.source()
@@ -1081,6 +1144,73 @@ mod tests {
         };
         assert_eq!(channels(false), ["3", "4", "3", "4"]);
         assert_eq!(channels(true), ["5", "5", "5", "5"]);
+    }
+
+    #[test]
+    fn role_restrictions_recheck_edits_and_do_not_forward_roles() {
+        let mut rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec =
+            serde_json::from_value(json!({"guild":"2","channel":"3","conversation":"feed",
+            "config":{"version":1,"filter":{"include_role_ids":["17"],"exclude_role_ids":["18"]}}}))
+            .unwrap();
+        rt.permissions.insert(
+            spec.guild,
+            (
+                Instant::now(),
+                vec![Accessible {
+                    id: spec.channel,
+                    name: "News".into(),
+                    kind: 0,
+                    history: false,
+                }],
+            ),
+        );
+        let saved = rt.catalog.grant(spec).unwrap();
+        let live = rt
+            .catalog
+            .control(&saved.id, 1, Control::Start, "fake")
+            .unwrap();
+        let message = json!({"id":"4","channel_id":"3","author":{"id":"8"},"content":"old","type":0,
+            "member":{"roles":["17","999"]},"timestamp":"2026-01-01T00:00:00Z","attachments":[],"embeds":[],"mentions":[]});
+        rt.accept(&live, "MESSAGE_CREATE", &message, |_, _| {
+            panic!("membership already supplied")
+        })
+        .unwrap();
+        let page = rt.catalog.read(&live).unwrap();
+        assert!(
+            page["batch"]["events"][0]["message"]
+                .get("role_ids")
+                .is_none()
+        );
+        assert_eq!(
+            rt.catalog.pending(&live).unwrap()[0]
+                .message()
+                .unwrap()
+                .role_ids
+                .as_ref()
+                .unwrap()
+                .len(),
+            1
+        );
+        rt.catalog
+            .acknowledge(
+                &live,
+                &serde_json::from_value(page["receipt"].clone()).unwrap(),
+            )
+            .unwrap();
+        let edit = json!({"id":"4","channel_id":"3","content":"new"});
+        rt.accept(&live, "MESSAGE_UPDATE", &edit, |_, path| {
+            assert_eq!(path, "guilds/2/members/8");
+            Ok(json!({"user":{"id":"8"},"roles":["17","18"]}))
+        })
+        .unwrap();
+        let page = rt.catalog.read(&live).unwrap();
+        assert_eq!(page["batch"]["events"][0]["type"], "subscription.retract");
+        assert!(
+            page["batch"]["events"][0]["message"]
+                .get("content")
+                .is_none()
+        );
     }
 
     #[test]

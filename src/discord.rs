@@ -35,6 +35,10 @@ fn list<'a>(data: &'a Value, name: &'static str) -> Result<&'a [Value], Error> {
 
 fn edits(data: &Value) -> Result<Edit, Error> {
     let mut patch = Edit::default();
+    if let Some(roles) = data["member"].get("roles") {
+        patch.role_ids =
+            Some(serde_json::from_value(roles.clone()).map_err(|_| Error::Invalid("roles"))?);
+    }
     if data.get("content").is_some() {
         patch.content = Some(field(data, "content")?);
     }
@@ -153,6 +157,8 @@ impl Channel {
                 let patch = edits(data)?;
                 Change::Create(Message {
                     author,
+                    message_type: field(data, "type")?,
+                    role_ids: patch.role_ids,
                     created_at: field(data, "timestamp")?,
                     edited_at: patch.edited_at,
                     content: patch.content.ok_or(Error::Invalid("content"))?,

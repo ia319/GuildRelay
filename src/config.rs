@@ -10,6 +10,37 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+/// A bounded Rust regular expression. Compile once when a filter is decoded.
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+pub struct Pattern(regex::Regex);
+
+impl TryFrom<String> for Pattern {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.trim().is_empty() || value.len() > 256 {
+            return Err("expected a pattern of 1 to 256 bytes");
+        }
+        regex::RegexBuilder::new(&value)
+            .size_limit(256 * 1024)
+            .dfa_size_limit(256 * 1024)
+            .build()
+            .map(Self)
+            .map_err(|_| "unsupported or oversized regular expression")
+    }
+}
+impl From<Pattern> for String {
+    fn from(value: Pattern) -> String {
+        value.0.as_str().into()
+    }
+}
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+impl Eq for Pattern {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sender {
@@ -28,12 +59,39 @@ pub struct Filter {
     pub include_keywords: Vec<String>,
     pub exclude_keywords: Vec<String>,
     pub include_attachment_types: Vec<String>,
+    pub include_patterns: Vec<Pattern>,
+    pub exclude_patterns: Vec<Pattern>,
+    pub include_message_types: Vec<u16>,
+    pub exclude_message_types: Vec<u16>,
+    pub include_role_ids: Vec<Id>,
+    pub exclude_role_ids: Vec<Id>,
 }
 
 impl Filter {
     /// Match literal, case-sensitive substrings in the message body. Empty lists
     /// impose no restriction. Webhook filters address the webhook's own ID.
     pub fn matches(&self, message: &Message) -> bool {
+        if (!self.include_message_types.is_empty() || !self.exclude_message_types.is_empty())
+            && !message.message_type.is_some_and(|t| {
+                !self.exclude_message_types.contains(&t)
+                    && (self.include_message_types.is_empty()
+                        || self.include_message_types.contains(&t))
+            })
+        {
+            return false;
+        }
+        if !self.include_role_ids.is_empty() || !self.exclude_role_ids.is_empty() {
+            let Some(roles) = &message.role_ids else {
+                return false;
+            };
+            if matches!(message.author, Author::Webhook { .. })
+                || roles.iter().any(|r| self.exclude_role_ids.contains(r))
+                || (!self.include_role_ids.is_empty()
+                    && !roles.iter().any(|r| self.include_role_ids.contains(r)))
+            {
+                return false;
+            }
+        }
         let (source, id) = match message.author {
             Author::User { id } => (Sender::User, id),
             Author::Bot { id } => (Sender::Bot, id),
@@ -52,6 +110,15 @@ impl Filter {
                 })
             });
         !self.exclude_author_ids.contains(&id)
+            && !self
+                .exclude_patterns
+                .iter()
+                .any(|p| p.0.is_match(&message.content))
+            && (self.include_patterns.is_empty()
+                || self
+                    .include_patterns
+                    .iter()
+                    .any(|p| p.0.is_match(&message.content)))
             && file_matches
             && !self.exclude_sources.contains(&source)
             && !self.exclude_keywords.iter().any(contains)
@@ -214,6 +281,12 @@ pub struct Config {
 }
 
 impl Config {
+    pub(crate) fn role_filters(&self) -> impl Iterator<Item = &Id> {
+        std::iter::once(&self.filter)
+            .chain(self.rules.iter().map(|r| &r.filter))
+            .flat_map(|f| f.include_role_ids.iter().chain(&f.exclude_role_ids))
+    }
+
     pub fn parse(text: &str) -> io::Result<Self> {
         // The original TOML may contain a misplaced credential. Avoid echoing input lines.
         let settings: Self = toml::from_str(text).map_err(|error: toml::de::Error| {
@@ -265,7 +338,12 @@ impl Config {
                 "automatic downloads require automatic delivery, supported MIME types and a 1 to 4194304 byte limit",
             ));
         }
+        let mut patterns = 0;
         for filter in std::iter::once(&self.filter).chain(self.rules.iter().map(|r| &r.filter)) {
+            patterns += filter.include_patterns.len() + filter.exclude_patterns.len();
+            if patterns > 16 {
+                return Err(invalid("at most 16 patterns per subscription"));
+            }
             if filter
                 .include_keywords
                 .iter()

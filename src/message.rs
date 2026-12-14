@@ -81,6 +81,11 @@ pub struct Embed {
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub author: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_type: Option<u16>,
+    /// Only roles needed by the local filter. None means membership is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_ids: Option<Vec<Id>>,
     pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
     /// Empty text is valid for attachment-only messages. Missing content is not empty text.
@@ -101,6 +106,13 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<Id>")]
+    pub role_ids: Option<Vec<Id>>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -167,6 +179,7 @@ pub enum Field {
     Attachments,
     Embeds,
     Mentions,
+    Roles,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -248,6 +261,12 @@ impl MessageState {
                     return Effect::Stale;
                 }
                 let mut fields = Vec::new();
+                if let Some(roles) = edit.role_ids
+                    && message.role_ids.as_ref() != Some(&roles)
+                {
+                    message.role_ids = Some(roles);
+                    fields.push(Field::Roles);
+                }
                 if let Some(text) = edit.content
                     && message.content != text
                 {

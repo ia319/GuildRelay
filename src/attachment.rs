@@ -76,7 +76,7 @@ impl Runtime {
         {
             return Err(Error::Denied);
         }
-        select.project(&mut raw);
+        self.project_message(&sub.spec, &mut raw, crate::access::Account::bot_get)?;
         let source = Channel {
             channel: file.channel,
             ..sub.source()

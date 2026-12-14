@@ -206,7 +206,7 @@ impl Runtime {
                     if !matches_scope(&all, sub, channel, id, topic.as_ref()) {
                         continue;
                     }
-                    sub.spec.selection.project(&mut item);
+                    self.project_message(&sub.spec, &mut item, crate::access::Account::bot_get)?;
                     let source = Channel {
                         channel,
                         ..sub.source()

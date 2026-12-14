@@ -141,6 +141,9 @@ function edit(sub, draft) {
   for (const [key, label] of Object.entries({
     include_keywords: "Include keywords", exclude_keywords: "Exclude keywords",
     include_author_ids: "Include author IDs", exclude_author_ids: "Exclude author IDs",
+    include_role_ids: "Include role IDs", exclude_role_ids: "Exclude role IDs",
+    include_patterns: "Include regular expressions", exclude_patterns: "Exclude regular expressions",
+    include_message_types: "Include message type numbers", exclude_message_types: "Exclude message type numbers",
     include_sources: "Include sources (user, bot, webhook)", exclude_sources: "Exclude sources",
     include_attachment_types: "Attachment types"
   })) values[key] = field(filters, label, (config.filter?.[key] || []).join("\n"));
@@ -206,6 +209,12 @@ function edit(sub, draft) {
         scope: { include_public_threads: threads.checked, ignore_self: ignore.checked }
       }
     };
+    for (const key of ["include_message_types","exclude_message_types"]) {
+      spec.config.filter[key] = spec.config.filter[key].map(value => {
+        if (!/^\d+$/.test(value) || Number(value) > 65535) throw new Error("Enter one message type number per line.");
+        return Number(value);
+      });
+    }
     const checked = await request("preview", { spec });
     if (!sheet.open || !form.isConnected) return;
     const actions = node("div", null, "actions");

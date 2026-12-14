@@ -61,6 +61,34 @@ fn automatic_downloads_require_bounded_explicit_consent() {
 }
 
 #[test]
+fn bounded_patterns_and_message_type_filters_reject_ambiguous_input() {
+    for pattern in ["", "(?=no)", "(a)\\1", "[", "a{5000000}", &"x".repeat(257)] {
+        assert!(
+            Config::parse(&format!(
+                "version=1\n[filter]\ninclude_patterns=['{pattern}']"
+            ))
+            .is_err()
+        );
+    }
+    let config=Config::parse("version=1\n[filter]\ninclude_patterns=['(?i)^deploy']\nexclude_patterns=['draft$']\ninclude_message_types=[0,19]\nexclude_message_types=[19]").unwrap();
+    let Change::Create(mut message) = baseline().change else {
+        unreachable!()
+    };
+    assert!(!config.filter.matches(&message));
+    message.message_type = Some(0);
+    assert!(config.filter.matches(&message));
+    message.message_type = Some(19);
+    assert!(!config.filter.matches(&message));
+    message.message_type = Some(0);
+    message.content.push_str(" draft");
+    assert!(!config.filter.matches(&message));
+    assert_eq!(
+        Config::parse(&toml::to_string(&config).unwrap()).unwrap(),
+        config
+    );
+}
+
+#[test]
 fn filters_combine_categories_and_exclusions_win() {
     let Change::Create(mut message) = baseline().change else {
         unreachable!()

@@ -89,6 +89,9 @@ def local(page):
     page.get_by_label("Destination").select_option("thread")
     page.click("text=Filters and threads")
     page.get_by_label("Exclude keywords").fill("draft\nprivate")
+    page.get_by_label("Include role IDs").fill("123456789012345678")
+    page.get_by_label("Exclude regular expressions").fill("^test")
+    page.get_by_label("Include message type numbers").fill("0\n19")
     page.click("text=Delivery rules and access")
     page.get_by_role("combobox", name="Attachments",exact=True).select_option("automatic")
     page.get_by_label("Automatic MIME types").fill("text/plain")
@@ -102,6 +105,9 @@ def local(page):
     spec = page.evaluate("calls.find(v=>v.op==='apply').spec")
     assert spec["channel"] == "3" and spec["conversation"] == "thread"
     assert spec["config"]["filter"]["exclude_keywords"] == ["draft", "private"]
+    assert spec["config"]["filter"]["include_role_ids"] == ["123456789012345678"]
+    assert spec["config"]["filter"]["include_message_types"] == [0,19]
+    assert spec["config"]["filter"]["exclude_patterns"] == ["^test"]
     assert spec["config"]["attachments"] == {"mode":"automatic","automatic_types":["text/plain"],"max_bytes":4096}
     assert not page.evaluate("calls.some(v=>v.op==='start')")
     page.click("text=New subscription")

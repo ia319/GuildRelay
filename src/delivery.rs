@@ -55,6 +55,9 @@ pub fn render(entry: &Entry) -> Option<Value> {
         Notice::Retracted => "subscription.retract",
     };
     let mut message = serde_json::to_value(entry.message()).expect("normalized message serializes");
+    if let Some(fields) = message.as_object_mut() {
+        fields.remove("role_ids");
+    }
     message["id"] = json!(key.message_id);
     message["channel_id"] = json!(key.channel_id);
     let fields = match &p.notice {
