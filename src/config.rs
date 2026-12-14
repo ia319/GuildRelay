@@ -10,10 +10,27 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-/// A bounded Rust regular expression. Compile once when a filter is decoded.
+/// Defer compilation until validation has counted patterns across all rules.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
-pub struct Pattern(regex::Regex);
+pub struct Pattern {
+    source: String,
+    compiled: std::sync::OnceLock<Option<regex::Regex>>,
+}
+
+impl Pattern {
+    fn regex(&self) -> Option<&regex::Regex> {
+        self.compiled
+            .get_or_init(|| {
+                regex::RegexBuilder::new(&self.source)
+                    .size_limit(256 * 1024)
+                    .dfa_size_limit(256 * 1024)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    }
+}
 
 impl TryFrom<String> for Pattern {
     type Error = &'static str;
@@ -21,22 +38,20 @@ impl TryFrom<String> for Pattern {
         if value.trim().is_empty() || value.len() > 256 {
             return Err("expected a pattern of 1 to 256 bytes");
         }
-        regex::RegexBuilder::new(&value)
-            .size_limit(256 * 1024)
-            .dfa_size_limit(256 * 1024)
-            .build()
-            .map(Self)
-            .map_err(|_| "unsupported or oversized regular expression")
+        Ok(Self {
+            source: value,
+            compiled: Default::default(),
+        })
     }
 }
 impl From<Pattern> for String {
     fn from(value: Pattern) -> String {
-        value.0.as_str().into()
+        value.source
     }
 }
 impl PartialEq for Pattern {
     fn eq(&self, other: &Self) -> bool {
-        self.0.as_str() == other.0.as_str()
+        self.source == other.source
     }
 }
 impl Eq for Pattern {}
@@ -71,6 +86,9 @@ impl Filter {
     /// Match literal, case-sensitive substrings in the message body. Empty lists
     /// impose no restriction. Webhook filters address the webhook's own ID.
     pub fn matches(&self, message: &Message) -> bool {
+        if self.include_patterns.len() + self.exclude_patterns.len() > 16 {
+            return false;
+        }
         if (!self.include_message_types.is_empty() || !self.exclude_message_types.is_empty())
             && !message.message_type.is_some_and(|t| {
                 !self.exclude_message_types.contains(&t)
@@ -113,12 +131,12 @@ impl Filter {
             && !self
                 .exclude_patterns
                 .iter()
-                .any(|p| p.0.is_match(&message.content))
+                .any(|p| p.regex().is_none_or(|r| r.is_match(&message.content)))
             && (self.include_patterns.is_empty()
                 || self
                     .include_patterns
                     .iter()
-                    .any(|p| p.0.is_match(&message.content)))
+                    .any(|p| p.regex().is_some_and(|r| r.is_match(&message.content))))
             && file_matches
             && !self.exclude_sources.contains(&source)
             && !self.exclude_keywords.iter().any(contains)
@@ -352,6 +370,16 @@ impl Config {
                 .any(|word| word.trim().is_empty())
             {
                 return Err(invalid("filter keywords cannot be blank"));
+            }
+        }
+        for filter in std::iter::once(&self.filter).chain(self.rules.iter().map(|r| &r.filter)) {
+            if filter
+                .include_patterns
+                .iter()
+                .chain(&filter.exclude_patterns)
+                .any(|p| p.regex().is_none())
+            {
+                return Err(invalid("unsupported or oversized regular expression"));
             }
         }
         for rule in &self.rules {

@@ -62,6 +62,17 @@ fn automatic_downloads_require_bounded_explicit_consent() {
 
 #[test]
 fn bounded_patterns_and_message_type_filters_reject_ambiguous_input() {
+    let excessive = serde_json::json!({"version":1,"filter":{"include_patterns":["["]},"rules":[{
+        "event":"message.create","mode":"batch","busy_policy":"merge",
+        "filter":{"exclude_patterns":vec!["note";16]}}]});
+    let parsed: Config = serde_json::from_value(excessive).unwrap();
+    assert!(
+        parsed
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("at most 16")
+    );
     for pattern in ["", "(?=no)", "(a)\\1", "[", "a{5000000}", &"x".repeat(257)] {
         assert!(
             Config::parse(&format!(
