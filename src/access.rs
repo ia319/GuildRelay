@@ -29,6 +29,8 @@ pub enum Error {
     Credential,
     #[error("The saved connection is invalid. Remove it locally before reconnecting.")]
     InvalidCredential,
+    #[error("Open an unpinned local panel to review the unreadable default credential.")]
+    UnverifiedPrimary,
     #[error(
         "The operating system could not supply secure randomness. Retry after restoring system access."
     )]

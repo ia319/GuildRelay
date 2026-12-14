@@ -40,7 +40,10 @@ impl Slots {
 
     fn read(&self) -> Result<Account> {
         let account = match Account::read_from(&self.named) {
-            Err(Error::NotConnected) => Account::read_from(&self.primary)?,
+            Err(Error::NotConnected) => match Account::read_from(&self.primary) {
+                Err(Error::InvalidCredential) => return Err(Error::UnverifiedPrimary),
+                result => result?,
+            },
             other => other?,
         };
         if account.bot != self.bot {
@@ -94,22 +97,30 @@ impl Slots {
     fn forget(&self) -> Result<()> {
         match Account::read_from(&self.named) {
             Err(Error::NotConnected) => {
-                let primary = Account::read_from(&self.primary)?;
-                if primary.bot != self.bot {
-                    return Err(Error::Identity);
+                // A previous deletion may have removed the secret but failed
+                // to persist its index change. Never delete a different bot.
+                let mut profiles = secondary_profiles(&self.index)?;
+                let count = profiles.len();
+                profiles.retain(|p| p.id != self.bot);
+                if profiles.len() != count {
+                    return self.index(&profiles);
                 }
+                self.read()?;
                 self.primary
                     .delete_credential()
                     .map_err(|_| Error::Credential)
             }
             Ok(named) if named.bot != self.bot => Err(Error::Identity),
             Ok(_) | Err(Error::InvalidCredential) => {
-                self.named
-                    .delete_credential()
-                    .map_err(|_| Error::Credential)?;
                 let mut profiles = secondary_profiles(&self.index)?;
+                let original = profiles.clone();
                 profiles.retain(|p| p.id != self.bot);
-                self.index(&profiles)
+                self.index(&profiles)?;
+                if self.named.delete_credential().is_err() {
+                    self.index(&original)?;
+                    return Err(Error::Credential);
+                }
+                Ok(())
             }
             Err(e) => Err(e),
         }
@@ -170,10 +181,27 @@ impl Account {
     }
 
     pub(crate) fn forget_selected(&self) -> Result<()> {
+        let _guard = credential_guard()?;
+        if !self.matches_saved()? {
+            return Err(Error::Identity);
+        }
         Slots::open(self.bot)?.forget()
     }
 
     pub fn forget() -> Result<()> {
+        let _guard = credential_guard()?;
+        Self::remove_launcher_profile()
+    }
+
+    pub(crate) fn forget_invalid() -> Result<()> {
+        let _guard = credential_guard()?;
+        if !matches!(Self::saved(), Err(Error::InvalidCredential)) {
+            return Err(Error::Identity);
+        }
+        Self::remove_launcher_profile()
+    }
+
+    fn remove_launcher_profile() -> Result<()> {
         match launcher_bot()? {
             Some(id) => Slots::open(id)?.forget(),
             None => credential("discord")?
@@ -212,7 +240,14 @@ mod tests {
         assert!(matches!(slots.save(&other), Err(Error::Identity)));
         slots.forget().unwrap();
         assert!(secondary_profiles(&slots.index).unwrap().is_empty());
+        slots.index(&index).unwrap();
+        slots.forget().unwrap();
+        assert!(secondary_profiles(&slots.index).unwrap().is_empty());
         assert_eq!(Account::read_from(&slots.primary).unwrap().bot, first.bot);
         assert!(matches!(slots.read(), Err(Error::NotConnected)));
+        slots.primary.set_secret(b"corrupt").unwrap();
+        assert!(matches!(slots.read(), Err(Error::UnverifiedPrimary)));
+        assert!(matches!(slots.forget(), Err(Error::UnverifiedPrimary)));
+        assert_eq!(slots.primary.get_secret().unwrap(), b"corrupt");
     }
 }

@@ -86,6 +86,18 @@ def local(page):
     page.get_by_role("button", name="Choose a saved bot").click()
     page.get_by_role("button", name="Second bot · 8").click()
     assert page.evaluate("calls.find(v=>v.op==='select_bot')") == {"op":"select_bot","bot_id":"8"}
+    page.evaluate("""() => {
+      const original = bridge.send.bind(bridge);
+      bridge.send = input => input.op === 'profiles'
+        ? new Promise(resolve => {window.finishProfiles=()=>resolve({profiles:[]})})
+        : original(input);
+    }""")
+    page.click("#account")
+    page.get_by_role("button", name="Choose a saved bot").click()
+    page.wait_for_function("typeof finishProfiles === 'function'")
+    page.keyboard.press("Escape")
+    page.evaluate("finishProfiles()")
+    assert not page.locator("dialog[open]").count()
     assert page.locator("img").count() == 0
     fits(page)
     page.click("text=New subscription")

@@ -106,11 +106,7 @@ impl Runtime {
                 }
             }
         }
-        let _guard = access::credential_guard()?;
-        if !matches!(Account::saved(), Err(access::Error::InvalidCredential)) {
-            return Err(Error::Conflict);
-        }
-        Account::forget()?;
+        Account::forget_invalid()?;
         Ok(())
     }
 

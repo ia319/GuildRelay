@@ -3,6 +3,7 @@ const el = id => document.getElementById(id);
 const sheet = el("sheet");
 let snapshot;
 let refreshing = false;
+let presentation = 0;
 const defaultHint = el("setupHint").textContent;
 
 function node(tag, text, className) {
@@ -41,6 +42,7 @@ function button(label, handler, style) {
 }
 
 function show(title, ...children) {
+  presentation++;
   el("heading").textContent = title;
   el("body").replaceChildren(...children);
   el("error").hidden = true;
@@ -70,7 +72,10 @@ async function connect() {
 }
 
 async function chooseBot() {
+  const generation = presentation;
+  const wasOpen = sheet.open;
   const { profiles } = await request("profiles");
+  if (presentation !== generation || sheet.open !== wasOpen) return;
   const choices = profiles.map(profile => button(profile.name + " · " + profile.id, async () => {
     await request("select_bot", {bot_id:profile.id});
     selected = undefined;
@@ -288,6 +293,13 @@ async function refresh() {
     el("setup").querySelector("details").hidden = locked || noTarget;
     el("removeInvalid").hidden = !invalid || !bridge.local;
     el("savedBots").hidden = ready || !bridge.local || !data.saved_bots;
+    const unverified = data.reason === "unverified_default_connection" || data.reason === "invalid_bot_id";
+    el("connect").hidden = unverified;
+    if (unverified) {
+      el("setupTitle").textContent = "Check the selected bot";
+      el("setupHint").textContent = "Check GUILD_RELAY_BOT_ID in the launcher. Open a local panel without this variable to review an unreadable default connection.";
+      el("setup").querySelector("details").hidden = true;
+    }
     if (invalid) {
       el("setupTitle").textContent = "Saved connection is unreadable";
       el("setupHint").textContent = "Remove the invalid credential locally before saving a new connection. Encrypted subscriptions stay on this PC.";
@@ -326,6 +338,7 @@ async function refresh() {
 el("close").onclick = () => sheet.close();
 sheet.onclose = () => {
   if (!sheet.open) {
+    presentation++;
     el("body").replaceChildren();
     delete el("body").dataset.request;
   }

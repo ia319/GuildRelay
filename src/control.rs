@@ -119,6 +119,12 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
             Err(crate::access::Error::InvalidCredential) => {
                 return Ok(handoff("invalid_saved_connection", "open_local_panel"));
             }
+            Err(crate::access::Error::UnverifiedPrimary) => {
+                return Ok(handoff(
+                    "unverified_default_connection",
+                    "open_unpinned_panel",
+                ));
+            }
             Err(crate::access::Error::Identity) => {
                 return Ok(handoff("invalid_bot_id", "check_launcher"));
             }
@@ -145,10 +151,6 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
             return Err(Error::Conflict);
         }
         if !current.temporary {
-            let _guard = crate::access::credential_guard()?;
-            if !current.current_credentials()? {
-                return Err(Error::Conflict);
-            }
             current.account.forget_selected()?;
         }
         *runtime = None;
