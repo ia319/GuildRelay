@@ -680,6 +680,35 @@ impl Runtime {
         Ok(())
     }
 
+    fn retract_member_message(
+        &mut self,
+        sub: &Subscription,
+        channel: Id,
+        message_id: Id,
+    ) -> Result<()> {
+        let binding = sub.at(channel);
+        let key = crate::message::MessageKey {
+            bot_id: sub.bot,
+            guild_id: sub.spec.guild,
+            channel_id: channel,
+            message_id,
+        };
+        if self.catalog.store.lookup(&binding, key)?.is_none() {
+            return Ok(());
+        }
+        let event = crate::message::Observation {
+            key,
+            position: self.catalog.next_position()?,
+            received_at: now(),
+            change: crate::message::Change::MembershipLost,
+        };
+        self.catalog.store.ingest_guarded(
+            [(&binding, &sub.spec.config, event)],
+            Some((&sub.id, sub.version)),
+        )?;
+        Ok(())
+    }
+
     fn accept(
         &mut self,
         sub: &Subscription,
@@ -726,7 +755,16 @@ impl Runtime {
                     raw["author"] = Value::Null;
                 }
             }
-            self.project_message(&sub.spec, &mut raw, fetch)?;
+            match self.project_message(&sub.spec, &mut raw, fetch) {
+                Err(Error::Access(access::Error::MemberGone)) => {
+                    return self.retract_member_message(
+                        sub,
+                        channel,
+                        serde_json::from_value(raw["id"].clone())?,
+                    );
+                }
+                other => other?,
+            }
         }
         let mut events = crate::discord::Channel {
             channel,
@@ -826,6 +864,10 @@ impl Runtime {
                 }
                 let (channel, message) = (file.channel, file.message);
                 match self.fetch_attachment(sub, file, Some((revision, size, mime))) {
+                    Err(Error::Access(access::Error::MemberGone)) => {
+                        self.retract_member_message(sub, channel, message)?;
+                        Err(Error::Conflict)
+                    }
                     Err(Error::Access(access::Error::MessageGone)) => {
                         self.accept(
                             sub,
@@ -1209,6 +1251,21 @@ mod tests {
         .unwrap();
         let page = rt.catalog.read(&live).unwrap();
         assert_eq!(page["batch"]["events"][0]["type"], "subscription.retract");
+        let mut rest = message.clone();
+        rest["id"] = json!("5");
+        rest.as_object_mut().unwrap().remove("member");
+        rt.accept(&live, "MESSAGE_CREATE", &rest, |_, _| {
+            Ok(json!({"user":{"id":"8"},"roles":["17"]}))
+        })
+        .unwrap();
+        assert_eq!(rt.catalog.count(&live).unwrap(), 2);
+        let lost = json!({"id":"5","channel_id":"3","content":"unavailable"});
+        rt.accept(&live, "MESSAGE_UPDATE", &lost, |_, _| {
+            Err(access::Error::MemberGone)
+        })
+        .unwrap();
+        assert_eq!(rt.catalog.count(&live).unwrap(), 1);
+        assert_eq!(rt.catalog.get(&live.id).unwrap().state, State::Listening);
         assert!(
             page["batch"]["events"][0]["message"]
                 .get("content")

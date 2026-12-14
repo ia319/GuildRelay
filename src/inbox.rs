@@ -136,6 +136,7 @@ impl Entry {
             Effect::NeedsSnapshot if self.state.revision() == 0 => return Decision::Ignore,
             Effect::NeedsSnapshot => return Decision::NeedSnapshot,
             Effect::Deleted => return self.withdraw(Notice::Deleted, received_at, config),
+            Effect::Retracted => return self.withdraw(Notice::Retracted, received_at, config),
             Effect::Created => (Notice::Created, Trigger::Create),
             Effect::Updated(changed_fields) => {
                 (Notice::Updated { changed_fields }, Trigger::Update)

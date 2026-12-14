@@ -159,6 +159,9 @@ pub enum Change {
     Update(Edit),
     #[serde(rename = "message.delete")]
     Delete,
+    /// Local evidence of lost filter eligibility. Never accept it from the wire.
+    #[serde(skip)]
+    MembershipLost,
 }
 
 /// A per-message input. Expand bulk deletions into one observation per affected ID.
@@ -190,6 +193,7 @@ pub enum Effect {
     Unchanged,
     Stale,
     NeedsSnapshot,
+    Retracted,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +249,11 @@ impl MessageState {
         }
 
         let effect = match (&mut self.current, change) {
+            (Current::Live(_), Change::MembershipLost) => {
+                self.current = Current::Unknown;
+                Effect::Retracted
+            }
+            (Current::Unknown, Change::MembershipLost) => Effect::Unchanged,
             (Current::Unknown, Change::Create(message)) => {
                 self.current = Current::Live(message);
                 Effect::Created

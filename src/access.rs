@@ -17,6 +17,8 @@ const SCOPES: &str = "identify guilds guilds.members.read";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Discord could not find this server member.")]
+    MemberGone,
     #[error("The Discord message is no longer available.")]
     MessageGone,
     #[error("No saved bot. Use the protected local connection window.")]
@@ -156,10 +158,10 @@ fn json_response(
                 .with_config()
                 .limit(4096)
                 .read_json::<Value>();
-            if body.is_ok_and(|v| v["code"] == 10008) {
-                Err(Error::MessageGone)
-            } else {
-                Err(Error::Access)
+            match body.ok().and_then(|v| v["code"].as_u64()) {
+                Some(10007) => Err(Error::MemberGone),
+                Some(10008) => Err(Error::MessageGone),
+                _ => Err(Error::Access),
             }
         }
         403 => Err(Error::Access),
@@ -216,8 +218,21 @@ impl Account {
     /// intersection of the bot's and subscriber's effective history permission.
     pub fn channels(&self, guild: Id) -> Result<Vec<Accessible>> {
         let server = self.bot_get(&format!("guilds/{guild}"))?;
-        let me = self.user_get(&format!("users/@me/guilds/{guild}/member"))?;
-        let bot = self.bot_get(&format!("guilds/{guild}/members/{}", self.bot))?;
+        // Losing either principal revokes access. An unavailable message
+        // author during filter evaluation has a message-only effect.
+        let principal = |e| {
+            if matches!(e, Error::MemberGone) {
+                Error::Access
+            } else {
+                e
+            }
+        };
+        let me = self
+            .user_get(&format!("users/@me/guilds/{guild}/member"))
+            .map_err(principal)?;
+        let bot = self
+            .bot_get(&format!("guilds/{guild}/members/{}", self.bot))
+            .map_err(principal)?;
         let channels = self.bot_get(&format!("guilds/{guild}/channels"))?;
         let member = Member::resolve(&server, &me, self.user)?;
         let bot = Member::resolve(&server, &bot, self.bot)?;
