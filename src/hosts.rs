@@ -29,6 +29,20 @@ pub trait Adapter {
     fn attach(&self, address: &str, owned_turn: Option<&str>) -> Result<Session, Failure>;
 }
 
+/// Advertise supported operations without probing a daemon or starting a model.
+#[derive(Debug, Serialize)]
+pub struct Capabilities {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub prefix: &'static str,
+    pub discovery: bool,
+    pub automatic: bool,
+    pub steering: bool,
+    pub receipts: bool,
+    pub native_queue: bool,
+    pub wake_up: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
     Codex,
@@ -36,6 +50,35 @@ pub enum Host {
 }
 
 impl Host {
+    pub const ALL: [Self; 2] = [Self::Codex, Self::Reader];
+
+    pub fn capabilities(self) -> Capabilities {
+        match self {
+            Self::Codex => Capabilities {
+                key: self.key(),
+                name: "Codex",
+                prefix: "",
+                discovery: true,
+                automatic: true,
+                steering: true,
+                receipts: true,
+                native_queue: false,
+                wake_up: false,
+            },
+            Self::Reader => Capabilities {
+                key: self.key(),
+                name: "Reader",
+                prefix: "reader:",
+                discovery: false,
+                automatic: false,
+                steering: false,
+                receipts: false,
+                native_queue: false,
+                wake_up: false,
+            },
+        }
+    }
+
     /// Readers use the inbox directly and have no automatic sender.
     pub fn adapter(self) -> Option<&'static dyn Adapter> {
         match self {
@@ -83,8 +126,10 @@ impl Host {
 /// response that would address a different host than the one queried.
 pub fn conversations() -> Result<Vec<Conversation>, Failure> {
     let mut targets = Vec::new();
-    for host in [Host::Codex, Host::Reader] {
-        if let Some(adapter) = host.adapter() {
+    for host in Host::ALL {
+        if host.capabilities().discovery
+            && let Some(adapter) = host.adapter()
+        {
             for target in adapter.conversations()? {
                 if Host::resolve(&target.id)? != host {
                     return Err(Failure::InvalidTarget);

@@ -55,6 +55,8 @@ function edit(sub, draft) {
   const selection = original.selection || {};
   const delivery = config.delivery || {};
   const form = node("form", null, "subscription");
+  const hosts = snapshot.hosts || [];
+  const discoverable = hosts.filter(host => host.discovery);
   const title = sub ? "Edit subscription" : "New subscription";
   const source = node("div", null, "stack pickers");
   const target = node("div", null, "stack");
@@ -99,7 +101,7 @@ function edit(sub, draft) {
       }
     };
     destination = field(target, "Destination", "", { "": "Choose a conversation" });
-    const load = button("Find open Codex conversations", async () => {
+    const load = button("Find open conversations", async () => {
       const result = await request("targets");
       destination.replaceChildren(new Option("Choose a conversation", ""));
       for (const item of result.targets) {
@@ -107,9 +109,9 @@ function edit(sub, draft) {
       }
       if (!result.targets.length) notice("No open conversations found. Open a restricted analysis conversation first.");
     }, "link");
-    target.append(load);
+    if (discoverable.length) target.append(load);
     manual = field(target, "Or enter an ID or reader alias", null);
-    manual.placeholder = "Conversation ID or reader:alias";
+    manual.placeholder = ["Conversation ID", ...hosts.filter(h => h.prefix).map(h => h.prefix + "alias")].join(" or ");
     manual.value = original.conversation || "";
     destination.onchange = () => { if (destination.value) manual.value = ""; syncMode(); };
     manual.oninput = () => { destination.value = ""; syncMode(); };
@@ -120,11 +122,13 @@ function edit(sub, draft) {
   form.append(hint);
   const conversation = () => sub ? original.conversation : destination.value || manual.value.trim();
   function syncMode() {
-    mode.disabled = conversation().startsWith("reader:");
+    const address = conversation();
+    const host = hosts.find(h => h.prefix ? address.startsWith(h.prefix) : !address.includes(":"));
+    mode.disabled = !host?.automatic;
     if (mode.disabled) mode.value = "on_demand";
     seconds.parentNode.hidden = mode.value !== "batch";
     hint.textContent = mode.value === "on_demand" ? "No automatic delivery to this conversation." :
-      "Automatic delivery requires a restricted, read-only Codex conversation. Edits and deletions take priority.";
+      "Automatic delivery requires a restricted, read-only " + host.name + " conversation. Edits and deletions take priority.";
   }
   mode.onchange = syncMode;
   syncMode();

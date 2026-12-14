@@ -514,6 +514,22 @@ pub fn serve(mcp: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn status_reports_supported_actions_without_opening_a_host() {
+        let mut r = Some(Runtime::open(Account::synthetic(), true).unwrap());
+        let result = invoke(&mut r, &Caller::Local, json!({"op":"status"}));
+        let profiles = result["hosts"].as_array().unwrap();
+        let lookup = |key: &str| profiles.iter().find(|p| p["key"] == key).unwrap();
+        assert_eq!(lookup("codex")["receipts"], true);
+        assert_eq!(lookup("codex")["steering"], true);
+        assert_eq!(lookup("reader")["automatic"], false);
+        assert!(
+            profiles
+                .iter()
+                .all(|p| p["wake_up"] == false && p["native_queue"] == false)
+        );
+    }
+
+    #[test]
     fn only_local_users_can_disconnect_the_session() {
         let mut r = Some(Runtime::open(Account::synthetic(), true).unwrap());
         let input = json!({"op":"forget"});

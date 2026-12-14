@@ -684,9 +684,12 @@ impl Runtime {
         if sub.spec.config.delivery.mode == Mode::OnDemand {
             return Ok(());
         }
-        let adapter = Host::resolve(&sub.spec.conversation)?
-            .adapter()
-            .ok_or(Failure::InvalidTarget)?;
+        let host = Host::resolve(&sub.spec.conversation)?;
+        let capabilities = host.capabilities();
+        if !capabilities.automatic || !capabilities.receipts {
+            return Err(Failure::InvalidTarget.into());
+        }
+        let adapter = host.adapter().ok_or(Failure::InvalidTarget)?;
         self.send_pending(sub, adapter, is_alive)
     }
 
@@ -748,11 +751,12 @@ impl Runtime {
             let capacity = sub.spec.config.delivery.max_pending_messages.get();
             let warning = pending >= capacity - capacity / 5;
             let owned_here = sub.owner.as_ref() == Some(&self.owner);
-            rows.push(json!({"subscription":sub,"pending":pending,"capacity_warning":warning,"owned_here":owned_here}));
+            let host = Host::resolve(&sub.spec.conversation).ok().map(Host::key);
+            rows.push(json!({"subscription":sub,"host":host,"pending":pending,"capacity_warning":warning,"owned_here":owned_here}));
         }
         Ok(
             json!({"bot":self.account.name,"bot_id":self.account.bot,"subscriptions":rows,
-            "temporary":self.temporary,
+            "temporary":self.temporary,"hosts":Host::ALL.map(Host::capabilities),
             "connection":match &self.stream {Some(s) if s.ready=>"ready",Some(_)=>"connecting",None=>"configured"}}),
         )
     }

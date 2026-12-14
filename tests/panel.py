@@ -73,7 +73,9 @@ def local(page):
     assert page.evaluate("calls.filter(v=>v.op==='forget_invalid').length") == 1
     fits(page)
     page.evaluate("""() => {
-      response = {bot:'<img src=x onerror=fail()>',connection:'configured',subscriptions:[]};
+      response = {bot:'<img src=x onerror=fail()>',connection:'configured',subscriptions:[],
+        hosts:[{key:'codex',name:'Codex',prefix:'',discovery:true,automatic:true},
+          {key:'reader',name:'Reader',prefix:'reader:',discovery:false,automatic:false}]};
       return refresh();
     }""")
     page.wait_for_selector("#overview")
@@ -83,7 +85,7 @@ def local(page):
     page.click("text=New subscription")
     page.get_by_label("Or choose a server").select_option("1")
     page.get_by_label("Channel or public thread").select_option("3")
-    page.click("text=Find open Codex conversations")
+    page.click("text=Find open conversations")
     page.get_by_label("Destination").select_option("thread")
     page.click("text=Filters and threads")
     page.get_by_label("Exclude keywords").fill("draft\nprivate")
@@ -100,6 +102,7 @@ def local(page):
     page.click("text=New subscription")
     page.get_by_label("Discord link").fill("https://discord.com/channels/1/2/6")
     page.get_by_label("Or enter an ID").fill("reader:sample")
+    assert page.get_by_role("combobox", name="Delivery", exact=True).is_disabled()
     page.click("text=Preview")
     page.click("text=Save and start")
     spec = page.evaluate("calls.filter(v=>v.op==='apply').at(-1).spec")

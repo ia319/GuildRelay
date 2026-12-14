@@ -66,7 +66,7 @@ impl Spec {
     pub fn validate(&self) -> Result<()> {
         self.selection.validate()?;
         self.config.validate()?;
-        if Host::resolve(&self.conversation)? == Host::Reader
+        if !Host::resolve(&self.conversation)?.capabilities().automatic
             && self.config.delivery.mode != crate::config::Mode::OnDemand
         {
             return Err(Error::Invalid);
