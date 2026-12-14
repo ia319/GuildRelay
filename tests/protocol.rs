@@ -50,6 +50,46 @@ fn mcp_handshake_is_quiet_and_identity_cannot_be_forged() {
 }
 
 #[test]
+fn reader_launchers_cannot_fall_back_to_an_inherited_thread() {
+    for (thread, reader, expected) in [
+        ("analysis", Some("feed"), Some(("reader:feed", "on_demand"))),
+        ("analysis", Some(" "), None),
+        ("reader:feed", None, None),
+        ("other:analysis", None, None),
+        ("analysis", None, Some(("analysis", "batch"))),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_guild-relay"));
+        command
+            .arg("stdio")
+            .env("CODEX_THREAD_ID", thread)
+            .env_remove("GUILD_RELAY_READER");
+        if let Some(name) = reader {
+            command.env("GUILD_RELAY_READER", name);
+        }
+        let mut proc = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            proc.stdin.take().unwrap(),
+            "{}",
+            json!({"op":"preview","link":"https://discord.com/channels/1/2"})
+        )
+        .unwrap();
+        let output = proc.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if let Some((target, mode)) = expected {
+            assert_eq!(reply["spec"]["conversation"], target);
+            assert_eq!(reply["spec"]["config"]["delivery"]["mode"], mode);
+        } else {
+            assert_eq!(reply["reason"], "missing_host_identity");
+        }
+    }
+}
+
+#[test]
 fn embedded_discovery_never_exposes_credential_entry() {
     let replies = send(
         "mcp",

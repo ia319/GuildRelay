@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) fn current_thread() -> Option<String> {
+    std::env::var("CODEX_THREAD_ID").ok()
+}
+
 pub struct Codex {
     child: Child,
     incoming: mpsc::Receiver<Value>,

@@ -4,6 +4,7 @@ use crate::{
     config::Config,
     delivery::{self, Receipt},
     discord::Channel,
+    hosts::Host,
     inbox::HostState,
     message::Id,
     storage::{self, Binding, Store},
@@ -65,15 +66,12 @@ impl Spec {
     pub fn validate(&self) -> Result<()> {
         self.selection.validate()?;
         self.config.validate()?;
-        if self.conversation.starts_with("reader:")
+        if Host::resolve(&self.conversation)? == Host::Reader
             && self.config.delivery.mode != crate::config::Mode::OnDemand
         {
             return Err(Error::Invalid);
         }
-        if self.conversation.trim().is_empty()
-            || self.task.len() > 4096
-            || self.conversation.len() > 200
-        {
+        if self.task.len() > 4096 {
             return Err(Error::Invalid);
         }
         Ok(())

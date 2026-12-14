@@ -8,6 +8,7 @@ pub mod delivery;
 pub mod discord;
 pub mod gateway;
 pub mod history;
+pub mod hosts;
 pub mod inbox;
 pub mod message;
 mod panel;

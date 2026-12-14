@@ -26,6 +26,8 @@ pub struct Batch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
+    #[error("invalid_or_unsupported_target")]
+    InvalidTarget,
     #[error("target_unavailable")]
     Unavailable,
     #[error("restricted_target_required")]

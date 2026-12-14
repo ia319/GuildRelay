@@ -2,6 +2,7 @@
 use crate::{
     access::Account,
     codex::Codex,
+    hosts::{self, Host},
     relay::{Control, Error, Result, Spec, State},
     runtime::Runtime,
 };
@@ -21,21 +22,15 @@ pub enum Caller {
 
 impl Caller {
     pub fn from_host() -> Self {
-        if let Ok(name) = std::env::var("GUILD_RELAY_READER")
-            && !name.trim().is_empty()
-        {
-            return Self::Agent(Some(format!("reader:{name}")));
-        }
-        Self::Agent(
-            std::env::var("CODEX_THREAD_ID")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
-        )
+        Self::Agent(hosts::current_target())
     }
     fn scope(&self) -> Result<Option<&str>> {
         match self {
             Self::Local => Ok(None),
-            Self::Agent(Some(thread)) => Ok(Some(thread)),
+            Self::Agent(Some(thread)) => {
+                Host::resolve(thread)?;
+                Ok(Some(thread))
+            }
             Self::Agent(None) => Err(Error::Denied),
         }
     }
@@ -352,10 +347,9 @@ impl McpSession {
                 else {
                     return failure(Error::Invalid);
                 };
-                let mode = if target.starts_with("reader:") {
-                    "on_demand"
-                } else {
-                    "batch"
+                let mode = match Host::resolve(target) {
+                    Ok(host) => host.default_mode(),
+                    Err(e) => return failure(e.into()),
                 };
                 args["spec"] = json!({"guild":guild,"channel":channel,"selection":{"message":message},
                     "conversation":target,"config":{"version":1,"delivery":{"mode":mode}}});

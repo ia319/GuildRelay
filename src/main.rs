@@ -108,13 +108,15 @@ fn bind() -> Result<(), Box<dyn std::error::Error>> {
     let channel = channels
         .get(index.wrapping_sub(1))
         .ok_or("Unknown channel")?;
-    let conversation = match env::var("CODEX_THREAD_ID") {
-        Ok(id) => id,
-        Err(_) => ask("Destination conversation ID")?,
+    let conversation = match guild_relay::hosts::current_target() {
+        Some(id) => id,
+        None => ask("Destination conversation ID or reader:alias")?,
     };
     let file = ask("Path to a private TOML configuration, or Enter for defaults")?;
     let config = if file.is_empty() {
-        Config::parse("version = 1")?
+        let mut config = Config::parse("version = 1")?;
+        config.delivery.mode = guild_relay::hosts::Host::resolve(&conversation)?.default_mode();
+        config
     } else {
         Config::load(std::path::Path::new(&file))?
     };
