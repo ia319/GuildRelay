@@ -64,7 +64,7 @@ def marketplace_files(binary, manifests):
     manifest = json.loads((template / "plugin.json").read_text(encoding="utf-8"))
     manifest.update(version=VERSION, license=SPEC["license"])
     mcp = json.loads((template / "mcp.json").read_text(encoding="utf-8"))
-    mcp["mcpServers"]["guild-relay"]["command"] = "${PLUGIN_ROOT}/bin/" + BINARY
+    mcp["mcpServers"]["guild-relay"]["command"] = "./bin/" + BINARY
     index = {
         "name": "guild-relay-local",
         "plugins": [{

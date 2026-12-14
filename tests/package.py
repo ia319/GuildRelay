@@ -93,8 +93,8 @@ with zipfile.ZipFile(archive) as package:
 
 manifest = json.loads((market / plugin / "mcp.json").read_text(encoding="utf-8"))
 server = manifest["mcpServers"]["guild-relay"]
-executable = server["command"].replace("${PLUGIN_ROOT}", str(market / plugin))
-assert Path(executable) == market / plugin / "bin" / binary
+assert server["command"] == f"./bin/{binary}"
+executable = market / plugin / server["command"]
 if sys.platform == "linux":
     libraries = subprocess.check_output(["readelf", "-d", executable], encoding="utf-8")
     assert "libdbus-1.so" in libraries

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,38 @@ PLUGIN = f"guild-relay@{NAME}"
 FOLDER = Path("plugins/guild-relay")
 BINARY = Path("bin") / ("guild-relay.exe" if sys.platform == "win32" else "guild-relay")
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+
+
+def read_plugin(codex, base, env):
+    """Read the local package through Codex's own manifest and MCP parsers."""
+    with subprocess.Popen([codex, "app-server"], cwd=base, env=env, encoding="utf-8",
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
+        def request(identifier, method, params):
+            packet = {"id": identifier, "method": method, "params": params}
+            print(json.dumps(packet), file=server.stdin, flush=True)
+            for line in server.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == identifier:
+                    assert "result" in reply, reply
+                    return reply["result"]
+            raise RuntimeError(f"Codex closed the connection during {method}")
+
+        # Keep stdin open until Codex replies. Early EOF can discard outstanding requests.
+        timeout = threading.Timer(30, server.kill)
+        timeout.start()
+        try:
+            request(1, "initialize", {"clientInfo": {"name": "guildrelay-test", "version": VERSION},
+                                      "capabilities": {"experimentalApi": True}})
+            print('{"method":"initialized","params":{}}', file=server.stdin, flush=True)
+            result = request(2, "plugin/read", {
+                "marketplacePath": str(MARKET / ".agents/plugins/marketplace.json"),
+                "pluginName": "guild-relay",
+            })
+        finally:
+            server.stdin.close()
+            server.wait()
+            timeout.cancel()
+    return result["plugin"]
 
 
 def verify(base):
@@ -36,6 +69,14 @@ def verify(base):
         if result.returncode:
             raise RuntimeError(result.stderr)
         return json.loads(result.stdout)
+
+    detail = read_plugin(codex, base, env)
+    assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
+    packaged = json.loads((MARKET / FOLDER / "plugin.json").read_text(encoding="utf-8"))
+    interface = packaged["extensions"]["com.openai"]["interface"]
+    for field in ("displayName", "developerName", "shortDescription", "longDescription",
+                  "category", "capabilities", "defaultPrompt", "brandColor"):
+        assert detail["summary"]["interface"][field] == interface[field], field
 
     # The baseline is a synthetic local package, never a published version.
     source = base / "local marketplace"

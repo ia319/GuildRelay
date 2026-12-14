@@ -3,7 +3,7 @@
   "mcpServers": {
     "guild-relay": {
       "type": "stdio",
-      "command": "${PLUGIN_ROOT}/bin/guild-relay.exe",
+      "command": "./bin/guild-relay.exe",
       "args": ["mcp"]
     }
   }
