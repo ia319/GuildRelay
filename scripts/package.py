@@ -9,6 +9,8 @@ import sys
 import tomllib
 import zipfile
 
+from notices import notices
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]
 VERSION = SPEC["version"]
@@ -25,17 +27,29 @@ def build():
         ["cargo", "build", "--locked", "--release", "--message-format=json-render-diagnostics"],
         cwd=ROOT, encoding="utf-8",
     )
+    binary = None
+    manifests = set()
     for line in output.splitlines():
         event = json.loads(line)
-        if event.get("executable") and Path(event["manifest_path"]) == ROOT / "Cargo.toml":
+        if event["reason"] != "compiler-artifact":
+            continue
+        manifest = Path(event["manifest_path"])
+        if manifest != ROOT / "Cargo.toml":
+            if not event["package_id"].startswith("registry+https://github.com/rust-lang/crates.io-index#"):
+                raise ValueError(f"Review the source of {event['package_id']}")
+            if event["target"]["name"] == "libdbus_sys" and "vendored" in event["features"]:
+                raise ValueError("Linux packages require system D-Bus")
+            manifests.add(manifest)
+        elif event.get("executable"):
             binary = Path(event["executable"])
-            if subprocess.check_output([binary, "--version"], encoding="utf-8").strip() != f"GuildRelay {VERSION}":
-                raise ValueError("The executable version differs from Cargo.toml")
-            return binary
-    raise RuntimeError("Cargo did not report a GuildRelay executable")
+    if binary is None:
+        raise RuntimeError("Cargo did not report a GuildRelay executable")
+    if subprocess.check_output([binary, "--version"], encoding="utf-8").strip() != f"GuildRelay {VERSION}":
+        raise ValueError("The executable version differs from Cargo.toml")
+    return binary, manifests
 
 
-def marketplace_files(binary):
+def marketplace_files(binary, manifests):
     template = ROOT / "plugins/codex"
     manifest = json.loads((template / "plugin.json").read_text(encoding="utf-8"))
     manifest.update(version=VERSION, license=SPEC["license"])
@@ -60,6 +74,7 @@ def marketplace_files(binary):
         PLUGIN / "plugin.json": manifest,
         PLUGIN / "mcp.json": mcp,
         PLUGIN / "LICENSE": (ROOT / "LICENSE").read_text(encoding="utf-8"),
+        PLUGIN / "THIRD-PARTY-NOTICES.txt": notices(manifests),
         PLUGIN / "skills/discord/SKILL.md": (template / "skills/discord/SKILL.md").read_text(encoding="utf-8"),
         PLUGIN / "bin" / BINARY: binary.read_bytes(),
     }
@@ -110,7 +125,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tag is not None and args.tag != f"v{VERSION}":
         parser.error(f"Expected release tag v{VERSION}")
-    files = marketplace_files(build())
+    files = marketplace_files(*build())
     assemble(files)
     print(MARKET)
     print(archive(files))

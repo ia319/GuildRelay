@@ -26,6 +26,7 @@ plugin = "plugins/guild-relay"
 expected = {
     ".agents/plugins/marketplace.json", launcher,
     f"{plugin}/LICENSE", f"{plugin}/plugin.json", f"{plugin}/mcp.json",
+    f"{plugin}/THIRD-PARTY-NOTICES.txt",
     f"{plugin}/bin/{binary}", f"{plugin}/skills/discord/SKILL.md",
     f"{plugin}/schemas/observation.json", f"{plugin}/schemas/subscription.json",
 }
@@ -42,6 +43,15 @@ with zipfile.ZipFile(archive) as package:
         assert not text.startswith("\ufeff") and "\r" not in text
         if name == f"{plugin}/LICENSE":
             assert text == (root.parent / "LICENSE").read_text(encoding="utf-8")
+        if name == f"{plugin}/THIRD-PARTY-NOTICES.txt":
+            assert all(value in text for value in (
+                "sqlcipher-src ", "ZETETIC LLC", "openssl/LICENSE.txt", "Apache License",
+                "ring ", "LICENSE-BoringSSL", "webpki-roots ", "Community Data License Agreement",
+            ))
+            if sys.platform == "win32":
+                assert "Microsoft.Web.WebView2" in text and "Bill Avery" in text
+            else:
+                assert "option-ext " in text and "crates.io/api/v1/crates/option-ext/" in text
         if name.endswith(".json"):
             value = json.loads(text)
             assert isinstance(value, dict)
@@ -55,6 +65,9 @@ manifest = json.loads((market / plugin / "mcp.json").read_text(encoding="utf-8")
 server = manifest["mcpServers"]["guild-relay"]
 executable = server["command"].replace("${PLUGIN_ROOT}", str(market / plugin))
 assert Path(executable) == market / plugin / "bin" / binary
+if sys.platform == "linux":
+    libraries = subprocess.check_output(["readelf", "-d", executable], encoding="utf-8")
+    assert "libdbus-1.so" in libraries
 assert subprocess.check_output([executable, "--version"], encoding="utf-8").strip() == f"GuildRelay {version}"
 env = {**os.environ, "GUILD_RELAY_HEADLESS": "1"}
 env.pop("CODEX_THREAD_ID", None)
