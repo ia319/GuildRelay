@@ -2,7 +2,9 @@
 $ErrorActionPreference = 'Stop'
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-if (-not $IsWindows) { throw 'The desktop package requires Windows.' }
+$platform = if ($IsWindows) { 'Windows' } elseif ($IsMacOS) { 'macOS' } elseif ($IsLinux) { 'Linux' } else { throw 'Unsupported desktop.' }
+$binaryName = if ($IsWindows) { 'guild-relay.exe' } else { 'guild-relay' }
+$launcherName = if ($IsWindows) { 'GuildRelay.cmd' } elseif ($IsMacOS) { 'GuildRelay.command' } else { 'GuildRelay.sh' }
 Push-Location -LiteralPath $root
 try {
     cargo build --release --locked
@@ -17,11 +19,12 @@ try {
     }
     foreach ($name in @('plugin.json', 'mcp.json')) {
         $text = [System.IO.File]::ReadAllText((Join-Path 'plugins/codex' $name | Resolve-Path).Path, $utf8)
+        if ($name -eq 'mcp.json') { $text = $text.Replace('guild-relay.exe', $binaryName) }
         $null = ConvertFrom-Json -InputObject $text
         [System.IO.File]::WriteAllText((Join-Path $plugin $name), $text.Replace("`r`n","`n"), $utf8)
     }
-    $binary = Join-Path $plugin 'bin/guild-relay.exe'
-    Copy-Item -LiteralPath 'target/release/guild-relay.exe' -Destination $binary
+    $binary = Join-Path $plugin "bin/$binaryName"
+    Copy-Item -LiteralPath "target/release/$binaryName" -Destination $binary
     foreach ($kind in @('observation','subscription')) {
         $schema = (& $binary schema $kind) -join "`n"
         if ($LASTEXITCODE) { throw "Failed to generate $kind schema." }
@@ -31,8 +34,17 @@ try {
         }
         [System.IO.File]::WriteAllText((Join-Path $schemas "$kind.json"), $schema + "`n", $utf8)
     }
-    $launcher = '@start "" /b "%~dp0plugins\guild-relay\bin\guild-relay.exe" panel'
-    [System.IO.File]::WriteAllText((Join-Path $market 'GuildRelay.cmd'), $launcher + "`n", $utf8)
+    $launcher = if ($IsWindows) {
+        '@start "" /b "%~dp0plugins\guild-relay\bin\guild-relay.exe" panel'
+    } else {
+        "#!/bin/sh`n" + 'exec "$(dirname "$0")/plugins/guild-relay/bin/guild-relay" panel'
+    }
+    $launcherPath = Join-Path $market $launcherName
+    [System.IO.File]::WriteAllText($launcherPath, $launcher + "`n", $utf8)
+    if (-not $IsWindows) {
+        chmod 755 $launcherPath $binary
+        if ($LASTEXITCODE) { throw 'Could not set executable permissions.' }
+    }
     $manifest = [ordered]@{
         name = 'guild-relay-local'
         plugins = @(@{
@@ -66,22 +78,26 @@ For manual reading, acknowledge the exact receipt after handling the returned ba
     # Include only build outputs. A reused marketplace may contain local user files.
     $files = @(
         '.agents/plugins/marketplace.json',
-        'GuildRelay.cmd',
+        $launcherName,
         'plugins/guild-relay/plugin.json',
         'plugins/guild-relay/mcp.json',
-        'plugins/guild-relay/bin/guild-relay.exe',
+        "plugins/guild-relay/bin/$binaryName",
         'plugins/guild-relay/schemas/observation.json',
         'plugins/guild-relay/schemas/subscription.json',
         'plugins/guild-relay/skills/discord/SKILL.md'
     )
-    $archive = Join-Path $root 'target/GuildRelay-Windows.zip'
+    $archiveName = "GuildRelay-$platform.zip"
+    $archive = Join-Path $root "target/$archiveName"
     $stream = [System.IO.File]::Create($archive)
     try {
         $zip = [System.IO.Compression.ZipArchive]::new($stream, 'Create')
         try {
             foreach ($file in $files) {
-                $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $entry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                     $zip, (Join-Path $market $file), $file)
+                if (-not $IsWindows -and ($file -eq $launcherName -or $file -eq "plugins/guild-relay/bin/$binaryName")) {
+                    $entry.ExternalAttributes = 0x81ED0000
+                }
             }
         } finally {
             $zip.Dispose()
@@ -90,7 +106,7 @@ For manual reading, acknowledge the exact receipt after handling the returned ba
         $stream.Dispose()
     }
     $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-    [System.IO.File]::WriteAllText("$archive.sha256", "$digest  GuildRelay-Windows.zip`n", $utf8)
+    [System.IO.File]::WriteAllText("$archive.sha256", "$digest  $archiveName`n", $utf8)
     Write-Output $market
     Write-Output $archive
 } finally {

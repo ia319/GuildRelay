@@ -24,3 +24,8 @@ jobs:
       - name: Check line endings, formatting, lints and tests
         shell: bash
         run: bash scripts/check.sh
+      - name: Check the native package
+        shell: pwsh
+        run: |
+          ./scripts/package.ps1
+          python3 -X utf8 -B tests/package.py
