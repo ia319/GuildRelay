@@ -1,5 +1,33 @@
 //! Host selection for trusted launchers and locally approved destinations.
-use crate::{codex, config::Mode, delivery::Failure};
+use crate::{
+    codex,
+    config::Mode,
+    delivery::{Failure, Receiver},
+    inbox::HostState,
+};
+use serde::{Deserialize, Serialize};
+
+/// A conversation returned by the host. Only the ID can address a delivery.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+}
+
+/// The receiver and state belong to the same validated connection. Dropping
+/// the session releases that connection without closing the user's conversation.
+pub struct Session {
+    pub state: HostState,
+    pub receiver: Box<dyn Receiver>,
+}
+
+/// Host protocol boundary. Implementations must verify the target's execution
+/// restrictions and correlate each submission with the host's acceptance.
+pub trait Adapter {
+    fn conversations(&self) -> Result<Vec<Conversation>, Failure>;
+    fn attach(&self, address: &str, owned_turn: Option<&str>) -> Result<Session, Failure>;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
@@ -8,6 +36,14 @@ pub enum Host {
 }
 
 impl Host {
+    /// Readers use the inbox directly and have no automatic sender.
+    pub fn adapter(self) -> Option<&'static dyn Adapter> {
+        match self {
+            Self::Codex => Some(&codex::Adapter),
+            Self::Reader => None,
+        }
+    }
+
     /// Bare IDs retain the original Codex wire format. A namespaced address
     /// must resolve to its own host, even when that host is unavailable.
     pub fn resolve(address: &str) -> Result<Self, Failure> {
@@ -43,6 +79,23 @@ impl Host {
     }
 }
 
+/// Only a local user may enumerate loaded conversations. Reject an adapter
+/// response that would address a different host than the one queried.
+pub fn conversations() -> Result<Vec<Conversation>, Failure> {
+    let mut targets = Vec::new();
+    for host in [Host::Codex, Host::Reader] {
+        if let Some(adapter) = host.adapter() {
+            for target in adapter.conversations()? {
+                if Host::resolve(&target.id)? != host {
+                    return Err(Failure::InvalidTarget);
+                }
+                targets.push(target);
+            }
+        }
+    }
+    Ok(targets)
+}
+
 /// Only the launcher supplies this identity. A configured reader takes
 /// precedence even if its alias is invalid, to prevent a privilege fallback.
 pub fn current_target() -> Option<String> {
@@ -61,6 +114,11 @@ mod tests {
     fn addresses_have_one_host_and_no_implicit_fallback() {
         assert_eq!(Host::resolve("notes"), Ok(Host::Codex));
         assert_eq!(Host::resolve("reader:notes"), Ok(Host::Reader));
+        assert!(Host::Reader.adapter().is_none());
+        assert!(matches!(
+            Host::Codex.adapter().unwrap().attach("reader:notes", None),
+            Err(Failure::InvalidTarget)
+        ));
         for invalid in [
             "",
             " reader:notes",

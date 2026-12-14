@@ -1,7 +1,6 @@
 //! Shared CLI and MCP entry points. Caller identity always comes from the host.
 use crate::{
     access::Account,
-    codex::Codex,
     hosts::{self, Host},
     relay::{Control, Error, Result, Spec, State},
     runtime::Runtime,
@@ -58,7 +57,7 @@ fn handoff(reason: &str, next: &str) -> Value {
 pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> Result<Value> {
     let request: Request = serde_json::from_value(input)?;
     if request.op == "targets" && matches!(caller, Caller::Local) {
-        return Ok(json!({"targets":Codex::conversations()?}));
+        return Ok(json!({"targets":hosts::conversations()?}));
     }
     let Ok(scope) = caller.scope() else {
         return Ok(handoff("missing_host_identity", "open_local_panel"));

@@ -1,10 +1,10 @@
 //! A foreground owner drives authorized subscriptions. File locks are released on crashes.
 use crate::{
     access::{self, Accessible, Account},
-    codex::Codex,
     config::Mode,
     delivery::{self, Failure},
     gateway::{Event, Gateway},
+    hosts::{Adapter, Host},
     message::Id,
     relay::{Catalog, Control, Error, Result, Spec, State, Subscription, lock, now},
 };
@@ -684,6 +684,21 @@ impl Runtime {
         if sub.spec.config.delivery.mode == Mode::OnDemand {
             return Ok(());
         }
+        let adapter = Host::resolve(&sub.spec.conversation)?
+            .adapter()
+            .ok_or(Failure::InvalidTarget)?;
+        self.send_pending(sub, adapter, is_alive)
+    }
+
+    fn send_pending(
+        &mut self,
+        sub: &mut Subscription,
+        adapter: &dyn Adapter,
+        mut alive: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
+        if sub.state != State::Listening || !sub.owner.as_deref().is_some_and(&mut alive) {
+            return Err(Error::Denied);
+        }
         if sub.in_flight.is_some() {
             return Err(Error::Uncertain);
         }
@@ -691,12 +706,12 @@ impl Runtime {
         if entries.is_empty() {
             return Ok(());
         }
-        let (mut host, state) = Codex::attach(&sub.spec.conversation, sub.last_turn.as_deref())?;
+        let mut session = adapter.attach(&sub.spec.conversation, sub.last_turn.as_deref())?;
         let Some(batch) = delivery::prepare(
             &sub.id,
             &entries,
             &sub.spec.config,
-            state,
+            session.state,
             now(),
             &sub.spec.task,
             false,
@@ -704,12 +719,12 @@ impl Runtime {
         else {
             return Ok(());
         };
-        if !sub.owner.as_deref().is_some_and(is_alive) {
+        if !sub.owner.as_deref().is_some_and(alive) {
             return Err(Error::Denied);
         }
         sub.in_flight = Some(batch.receipt.clone());
         self.catalog.save(sub)?;
-        match batch.send(&mut host, &sub.spec.task) {
+        match batch.send(session.receiver.as_mut(), &sub.spec.task) {
             Ok(turn) => {
                 self.catalog.acknowledge(sub, &batch.receipt)?;
                 sub.in_flight = None;
@@ -753,6 +768,106 @@ impl Drop for Runtime {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn host_exit_and_uncertain_submissions_do_not_consume_pending_work() {
+        use crate::hosts::{Conversation, Session};
+        use crate::inbox::{Action, HostState};
+        struct Probe(bool);
+        impl Adapter for Probe {
+            fn conversations(&self) -> std::result::Result<Vec<Conversation>, Failure> {
+                panic!("Sending must not enumerate unrelated destinations")
+            }
+            fn attach(
+                &self,
+                address: &str,
+                owned: Option<&str>,
+            ) -> std::result::Result<Session, Failure> {
+                assert_eq!(address, "analysis");
+                assert_eq!(owned, None);
+                Ok(Session {
+                    state: HostState::Idle,
+                    receiver: Box::new(Probe(self.0)),
+                })
+            }
+        }
+        impl delivery::Receiver for Probe {
+            fn submit(
+                &mut self,
+                text: &str,
+                id: &str,
+                action: Action,
+            ) -> std::result::Result<String, Failure> {
+                assert!(text.contains(id));
+                assert_eq!(action, Action::Start);
+                if self.0 {
+                    Ok("confirmed".into())
+                } else {
+                    Err(Failure::Uncertain)
+                }
+            }
+        }
+        let mut rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec =
+            serde_json::from_value(json!({"guild":"2","channel":"3","conversation":"analysis",
+            "config":{"version":1,"delivery":{"mode":"immediate"}}}))
+            .unwrap();
+        let grant = rt.catalog.grant(spec).unwrap();
+        let mut sub = rt
+            .catalog
+            .control(&grant.id, grant.version, Control::Start, "owner")
+            .unwrap();
+        let mut events = sub
+            .source()
+            .observations(
+                "MESSAGE_CREATE",
+                &json!({"id":"4","channel_id":"3",
+            "author":{"id":"9"},"content":"notice","timestamp":"2026-01-01T00:00:00Z",
+            "attachments":[],"embeds":[],"mentions":[]}),
+                1.try_into().unwrap(),
+                now(),
+            )
+            .unwrap();
+        rt.catalog
+            .store
+            .ingest([(&sub.binding(), &sub.spec.config, events.pop().unwrap())])
+            .unwrap();
+        let mut live = [true, false].into_iter();
+        assert!(matches!(
+            rt.send_pending(&mut sub, &Probe(true), |_| live.next().unwrap()),
+            Err(Error::Denied)
+        ));
+        assert!(sub.in_flight.is_none());
+        assert!(matches!(
+            rt.send_pending(&mut sub, &Probe(false), |_| true),
+            Err(Error::Delivery(Failure::Uncertain))
+        ));
+        let saved = rt.catalog.get(&sub.id).unwrap();
+        assert!(saved.in_flight.is_some());
+        assert_eq!(rt.catalog.count(&saved).unwrap(), 1);
+        assert!(matches!(
+            rt.send_pending(&mut sub, &Probe(true), |_| true),
+            Err(Error::Uncertain)
+        ));
+        // Only the local operator can mark an ambiguous attempt as undelivered.
+        let mut runtime = Some(rt);
+        let result = crate::control::invoke(
+            &mut runtime,
+            &crate::control::Caller::Local,
+            json!({"op":"resolve","id":sub.id,"version":sub.version}),
+        );
+        assert_eq!(result["subscription"]["state"], "stopped");
+        let mut rt = runtime.unwrap();
+        let stopped = rt.catalog.get(&sub.id).unwrap();
+        let mut active = rt
+            .catalog
+            .control(&sub.id, stopped.version, Control::Start, "owner")
+            .unwrap();
+        rt.send_pending(&mut active, &Probe(true), |_| true)
+            .unwrap();
+        assert_eq!(active.last_turn.as_deref(), Some("confirmed"));
+        assert_eq!(rt.catalog.count(&active).unwrap(), 0);
+    }
     #[test]
     fn owner_liveness_ends_when_the_lock_handle_closes() {
         let dir = tempfile::tempdir().unwrap();

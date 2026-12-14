@@ -1,6 +1,7 @@
 //! A short-lived connection to the existing Codex daemon. Never launch a second writer.
 use crate::{
     delivery::{Failure, Receiver},
+    hosts::{self, Conversation, Session},
     inbox::{Action, HostState},
 };
 use serde_json::{Value, json};
@@ -13,6 +14,27 @@ use std::{
 
 pub(crate) fn current_thread() -> Option<String> {
     std::env::var("CODEX_THREAD_ID").ok()
+}
+
+pub(crate) struct Adapter;
+impl hosts::Adapter for Adapter {
+    fn conversations(&self) -> Result<Vec<Conversation>, Failure> {
+        Codex::conversations()?
+            .into_iter()
+            .map(|value| serde_json::from_value(value).map_err(|_| Failure::Unavailable))
+            .collect()
+    }
+
+    fn attach(&self, address: &str, owned_turn: Option<&str>) -> Result<Session, Failure> {
+        if hosts::Host::resolve(address)? != hosts::Host::Codex {
+            return Err(Failure::InvalidTarget);
+        }
+        let (client, state) = Codex::attach(address, owned_turn)?;
+        Ok(Session {
+            state,
+            receiver: Box::new(client),
+        })
+    }
 }
 
 pub struct Codex {

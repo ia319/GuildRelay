@@ -70,7 +70,11 @@ pub fn render(entry: &Entry) -> Option<Value> {
 }
 
 impl Batch {
-    pub fn send(&self, receiver: &mut impl Receiver, task: &str) -> Result<String, Failure> {
+    pub fn send(
+        &self,
+        receiver: &mut (impl Receiver + ?Sized),
+        task: &str,
+    ) -> Result<String, Failure> {
         let prefix = format!("{GUIDANCE}\n{task}\n");
         let input = self.payload.to_string();
         if input.len() + prefix.len() <= self.budget {
