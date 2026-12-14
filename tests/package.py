@@ -20,7 +20,7 @@ assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum
 plugin = "plugins/guild-relay"
 expected = {
     ".agents/plugins/marketplace.json", launcher,
-    f"{plugin}/plugin.json", f"{plugin}/mcp.json",
+    f"{plugin}/LICENSE", f"{plugin}/plugin.json", f"{plugin}/mcp.json",
     f"{plugin}/bin/{binary}", f"{plugin}/skills/discord/SKILL.md",
     f"{plugin}/schemas/observation.json", f"{plugin}/schemas/subscription.json",
 }
@@ -35,9 +35,13 @@ with zipfile.ZipFile(archive) as package:
             continue
         text = raw.decode("utf-8")
         assert not text.startswith("\ufeff") and "\r" not in text
+        if name == f"{plugin}/LICENSE":
+            assert text == (root.parent / "LICENSE").read_text(encoding="utf-8")
         if name.endswith(".json"):
             value = json.loads(text)
             assert isinstance(value, dict)
+            if name == f"{plugin}/plugin.json":
+                assert value["license"] == "MIT"
             if "/schemas/" in name:
                 assert value["type"] == "object" and value["properties"] and value["required"]
 

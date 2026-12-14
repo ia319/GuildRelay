@@ -23,6 +23,8 @@ try {
         $null = ConvertFrom-Json -InputObject $text
         [System.IO.File]::WriteAllText((Join-Path $plugin $name), $text.Replace("`r`n","`n"), $utf8)
     }
+    $license = [System.IO.File]::ReadAllText((Join-Path $root 'LICENSE'), $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $plugin 'LICENSE'), $license, $utf8)
     $binary = Join-Path $plugin "bin/$binaryName"
     Copy-Item -LiteralPath "target/release/$binaryName" -Destination $binary
     foreach ($kind in @('observation','subscription')) {
@@ -93,6 +95,7 @@ Use the thread ID as `spec.channel` for a thread. Discovery alone never authoriz
     $files = @(
         '.agents/plugins/marketplace.json',
         $launcherName,
+        'plugins/guild-relay/LICENSE',
         'plugins/guild-relay/plugin.json',
         'plugins/guild-relay/mcp.json',
         "plugins/guild-relay/bin/$binaryName",

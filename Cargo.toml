@@ -1,8 +1,10 @@
 [package]
 name = "guild-relay"
 version = "0.1.0"
+authors = ["ia319"]
 edition = "2024"
 description = "A local Discord message bridge for AI agents"
+license = "MIT"
 exclude = ["/tests", "/docs", "/scripts", "/.github"]
 
 [features]
