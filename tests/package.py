@@ -48,19 +48,42 @@ assert Path(executable) == market / plugin / "bin" / binary
 env = {**os.environ, "GUILD_RELAY_HEADLESS": "1"}
 env.pop("CODEX_THREAD_ID", None)
 env.pop("GUILD_RELAY_READER", None)
-packets = [
-    {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+
+
+def call_server(requests, environment):
+    packets = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}, *requests]
+    wire = "".join(json.dumps({"jsonrpc": "2.0", **packet}) + "\n" for packet in packets)
+    output = subprocess.run([executable, *server["args"]], env=environment, input=wire, check=True,
+                            capture_output=True, encoding="utf-8", timeout=15)
+    assert not output.stderr, output.stderr
+    replies = [json.loads(line) for line in output.stdout.splitlines()]
+    assert [reply["id"] for reply in replies] == [packet["id"] for packet in packets]
+    return [reply["result"] for reply in replies[1:]]
+
+
+tools, panel, fallback = call_server([
     {"id": 2, "method": "tools/list"},
     {"id": 3, "method": "resources/read", "params": {"uri": "ui://guild-relay/panel.html"}},
     {"id": 4, "method": "tools/call", "params": {"name": "guild_relay_panel"}},
-]
-wire = "".join(json.dumps({"jsonrpc": "2.0", **packet}) + "\n" for packet in packets)
-output = subprocess.run([executable, *server["args"]], env=env, input=wire, check=True,
-                        capture_output=True, encoding="utf-8", timeout=15)
-assert not output.stderr, output.stderr
-results = [json.loads(line)["result"] for line in output.stdout.splitlines()]
-assert [tool["name"] for tool in results[1]["tools"]] == ["guild_relay", "guild_relay_panel"]
-html = results[2]["contents"][0]["text"]
+], env)
+assert [tool["name"] for tool in tools["tools"]] == ["guild_relay", "guild_relay_panel"]
+html = panel["contents"][0]["text"]
 assert "ui/initialize" in html and "window.ipc" not in html
-assert results[3]["structuredContent"]["reason"] == "headless_host"
-print("Verified SHA-256, archive contents, MCP launch, panel and fallback.")
+assert fallback["structuredContent"]["reason"] == "headless_host"
+
+skill = (market / plugin / "skills/discord/SKILL.md").read_text(encoding="utf-8")
+operations = tools["tools"][0]["inputSchema"]["properties"]["op"]["enum"]
+queries = [{"op": "guilds"}, {"op": "channels", "guild": "3"},
+           {"op": "threads", "guild": "3", "channel": "9"}]
+for query in queries:
+    assert query["op"] in operations and f"`{query['op']}`" in skill
+
+# An invalid profile ID keeps the enabled path offline and out of the credential store.
+env.update(CODEX_THREAD_ID="example", GUILD_RELAY_BOT_ID="invalid")
+calls = [{"id": i, "method": "tools/call", "params": {"name": "guild_relay", "arguments": query}}
+         for i, query in enumerate(queries, start=2)]
+for setting, reason in [("0", "discovery_disabled"), ("1", "invalid_bot_id")]:
+    env["GUILD_RELAY_DISCOVERY"] = setting
+    answers = [result["structuredContent"] for result in call_server(calls, env)]
+    assert [reply["reason"] for reply in answers] == [reason] * len(calls)
+print("Verified SHA-256, archive contents, MCP launch, panel, fallback and discovery permissions.")
