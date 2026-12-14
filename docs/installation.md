@@ -1,0 +1,116 @@
+# Installation
+
+Use the desktop panel on its own or install GuildRelay in Codex. A prebuilt ZIP includes the executable, local marketplace and `$discord` skill. You can install it without Rust or Python.
+
+## Choose a package
+
+Open **Releases** in the GitHub repository. Under **Assets**, download the GuildRelay ZIP for your platform and the file with the same name plus `.sha256`. If no binary release is available, [build a local package](building.md#build-the-local-package).
+
+| System | Intel or AMD 64-bit | ARM64 |
+|---|---|---|
+| Windows | `windows-x86_64.zip` | `windows-aarch64.zip` |
+| macOS | `macos-x86_64.zip` | `macos-aarch64.zip` (Apple silicon) |
+| Linux | `linux-x86_64.zip` | `linux-aarch64.zip` |
+
+The table shows filename endings. Check **Settings → System → About → System type** on Windows or **About This Mac** on macOS. On Linux, run `uname -m`. The Linux packages target glibc and use the system libraries below.
+
+## System requirements
+
+| Platform | Desktop runtime | Saved credentials |
+|---|---|---|
+| Windows | Microsoft Edge WebView2 Runtime | Credential Manager |
+| macOS | WKWebView | Keychain |
+| Linux | GTK 3, WebKitGTK 4.1 and the system D-Bus library in a graphical session | Secret Service |
+
+For automatic delivery, put `codex` on `PATH` and open a [dedicated Codex conversation](delivery.md#destination-requirements) with a read-only sandbox and network access disabled. A [named reader](agent-integration.md#run-an-agent-session) supports on-demand access without automatic delivery.
+
+## Install GuildRelay
+
+1. Keep the ZIP and checksum file together. Check the release notes for Windows signing and macOS notarization status. Local builds are unsigned by default.
+2. In the directory containing both files, run the checksum command for your platform below. Replace the example version and architecture with the ones in your filename. On Windows, compare the hash with the first value in the `.sha256` file, ignoring letter case. On macOS and Linux, expect `OK` for the archive. Stop if verification fails. A checksum alone cannot establish who built the archive.
+3. For public releases with a GitHub attestation, [verify the build source](#verify-the-build-source). Stop if the attestation fails or the signing status differs from what you expect.
+4. Extract the ZIP into a private directory. Keep the launcher, hidden `.agents` directory and `plugins` directory together. This directory is the marketplace root.
+5. Open a terminal in the marketplace root and run the launcher for your platform. Opening the panel starts no listener.
+
+| Platform and shell | Verify the archive | Open the panel |
+|---|---|---|
+| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\GuildRelay-0.1.0-windows-x86_64.zip` | `.\GuildRelay.cmd` |
+| macOS shell | `shasum -a 256 -c GuildRelay-0.1.0-macos-aarch64.zip.sha256` | `./GuildRelay.command` |
+| Linux shell | `sha256sum --check GuildRelay-0.1.0-linux-x86_64.zip.sha256` | `./GuildRelay.sh` |
+
+Follow [Discord setup](discord.md#connect-a-bot) to connect a bot. For standalone use, [create a subscription](panel.md#create-and-edit). For agent use, save the connection in the system credential store. A session-only connection belongs to the local window. Keep tokens out of chat. Treat Discord content as untrusted data and approve only destinations authorized to receive it.
+
+### Verify the build source
+
+Use the GitHub CLI from the download directory. Replace `FILE.zip`, both occurrences of `OWNER/REPO` and the example tag with the expected filename, trusted repository and release tag.
+
+```sh
+gh attestation verify FILE.zip --repo OWNER/REPO --signer-workflow OWNER/REPO/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+```
+
+## Install the Codex plugin
+
+Use a Codex CLI with the `plugin` and `plugin marketplace` commands. Run the following steps in PowerShell or a Unix shell from the marketplace root. The marketplace root contains `.agents/plugins/marketplace.json` and `plugins/`. Keep the directory available for future installations.
+
+1. Run `codex plugin marketplace add .` to register the local marketplace.
+2. Run `codex plugin list --marketplace guild-relay-local --available --json`. Check that `guild-relay@guild-relay-local` appears and points to the intended directory.
+3. Run `codex plugin add guild-relay@guild-relay-local` to install the plugin. Codex uses a cached copy of the plugin.
+4. Configure the [launcher identity](agent-integration.md#run-an-agent-session) and start a new local session. Enable [source discovery](agent-integration.md#find-a-discord-source) only for a session allowed to see Discord server and channel names.
+
+See the [Codex marketplace guide](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli) for marketplace management.
+
+## Verify the installation
+
+- **Desktop panel** — Check that the panel shows the connection prompt or the expected bot. Review the [monitoring status](panel.md#manage-monitoring) before starting a listener.
+- **Codex plugin** — Run `codex plugin list --marketplace guild-relay-local --json` and check that `guild-relay` is installed and enabled. In a new session, ask `$discord list my subscriptions`. A connected session with no subscriptions returns an empty list.
+- **Automatic delivery** — After [creating a subscription](panel.md#create-and-edit), check that the intended conversation receives a non-sensitive test message matching the filters. Allow for the [delivery interval and conversation state](delivery.md#timing-and-busy-conversations).
+
+### Verification limits
+
+| Platform | Verified scope |
+|---|---|
+| Windows x64 | Local archive checks, MCP launch, an isolated Codex CLI install and upgrade, and a separate WebView2 test with synthetic input. |
+| Linux | Dependency resolution and notice generation for both CPU architectures. |
+| macOS | Dependency resolution and notice generation for both CPU architectures. |
+
+The platform table describes local checks. Native Linux and macOS desktop packages, Windows ARM64, certificate-backed signing and Apple notarization remain unverified locally. The offline checks did not exercise a real Discord account, installation in Codex desktop or live delivery to Codex.
+
+## Update GuildRelay
+
+1. Stop monitoring and close all GuildRelay instances. Back up the [encrypted database](storage.md) and preserve its matching key in the system credential store. Review the [migration notes](storage.md#open-a-store) before opening a saved profile.
+2. Verify the new archive and extract it into a separate directory. Keep the previous package and saved connection until verification succeeds.
+3. For a Codex installation, follow the applicable update procedure below. For standalone use, open the new launcher.
+4. Check the panel and any installed plugin before restarting monitoring. [Verify delivery](#verify-the-installation) after restarting. If a profile fails to open, preserve the data and key. Replacing the executable alone cannot undo a database upgrade.
+
+### Refresh the local plugin
+
+| Marketplace location | Action |
+|---|---|
+| Same registered path | Replace the marketplace contents with the verified package, then run `codex plugin add guild-relay@guild-relay-local` again to refresh the cached copy. |
+| Different directory | [Remove the old plugin and registration](#remove-the-codex-plugin), then [install from the new root](#install-the-codex-plugin). The marketplace name can point to only one local source at a time. |
+
+Start a new local session and check the installed version with `codex plugin list --marketplace guild-relay-local --json`. If the cached version is stale, reinstall from the verified directory. Updating the plugin does not require forgetting Discord credentials.
+
+## Uninstall GuildRelay
+
+1. In the local panel, select **Stop all** if any subscription is listening. Check each subscription for the selected account and bot. [Resolve uncertain receipts](panel.md#manage-monitoring) against the actual destination. Repeat for each bot.
+2. To remove saved credentials, choose **Settings** and **Forget connection** for each bot. For an in-memory session, choose **Disconnect session**. Revoke user authorization separately in Discord and remove the bot from servers that no longer need it.
+3. Close the panel and any agent sessions using GuildRelay. If you installed the plugin, [remove it from Codex](#remove-the-codex-plugin).
+4. Remove the extracted package when no longer needed. Review the [per-user data directory](storage.md) separately. Removing the package leaves saved credentials and encrypted data intact. Losing the database key prevents recovery. Local cleanup cannot remove copies already received by other systems.
+
+### Remove the Codex plugin
+
+1. Run `codex plugin remove guild-relay@guild-relay-local` to uninstall the cached plugin.
+2. Run `codex plugin marketplace remove guild-relay-local` to unregister the local source.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| The panel cannot open | Check the [desktop runtime](#system-requirements). On macOS and Linux, verify that the launcher and `plugins/guild-relay/bin/guild-relay` have execute permission. |
+| Codex cannot find GuildRelay | Check that the registered root contains `.agents/plugins/marketplace.json` and `plugins/guild-relay/plugin.json`. Register the directory containing both paths. |
+| No connection | Review the [bot setup and OAuth callback](discord.md#connection-problems). Restore credential store access or use session-only mode for standalone work. |
+| A server, channel or post is absent | Check bot installation and permissions for both identities. Paste a public thread link if the thread is missing from the active list. |
+| No conversation selected | Check the [launcher variables](agent-integration.md#run-an-agent-session) or select the destination in the local panel. Never infer identity from a display name. |
+| A stale version is rejected | Refresh status. Check the current subscription and state before issuing another command. |
+| Delivery is blocked | Check the [delivery requirements](delivery.md), owner, access and backlog. Reconcile any uncertain receipt before retrying. |
