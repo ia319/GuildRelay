@@ -152,7 +152,7 @@ function collect(sub) {
     node("p", "Existing records count toward the limit. Review pending messages before restarting delivery to " + sub.spec.conversation + "."), form);
 }
 
-function detail({ subscription: sub, pending, owned_here, pending_range }) {
+function detail({ subscription: sub, pending, owned_here, pending_range, host }) {
   const panel = node("section", null, "surface stack");
   const delivery = sub.spec.config.delivery;
   const mode = delivery.mode === "batch" ? "Every " + delivery.interval_seconds + "s" : modes[delivery.mode];
@@ -167,7 +167,9 @@ function detail({ subscription: sub, pending, owned_here, pending_range }) {
     (bridge.local ? "Owned by this window" : "Owned by this agent") : "Owned by another session"));
   if (sub.last_delivery) panel.append(node("small", "Last delivery · " + new Date(sub.last_delivery).toLocaleString()));
   if (sub.gap) panel.append(node("p", "Some updates may be missing. Check channel history.", "blocked"));
-  if (sub.state === "listening" && !sub.collection) {
+  if (host === null) panel.append(node("p", "Unsupported destination. Review retained data locally or create a new binding.", "blocked"));
+  if ((sub.state === "listening" && !sub.collection) ||
+      (bridge.local && host === null && sub.state === "stopped" && !sub.reason && delivery.mode === "on_demand")) {
     panel.append(button("Read pending", () => inspect(sub, false)));
   }
   if (sub.spec.selection?.allow_history && !sub.collection) {
@@ -177,7 +179,7 @@ function detail({ subscription: sub, pending, owned_here, pending_range }) {
   config.append(node("summary", "Approved settings"), node("pre", JSON.stringify(sub.spec, null, 2)));
   panel.append(config);
   if (!bridge.local) return panel;
-  if (!sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
+  if (host !== null && !sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
     panel.append(button("Timed collection", () => collect(sub)));
   }
   if (sub.state === "listening") return panel;
@@ -199,7 +201,7 @@ function detail({ subscription: sub, pending, owned_here, pending_range }) {
         button("Verify and allow restart", () => change("recover", sub), "primary"));
     }));
   }
-  if (sub.state === "stopped") panel.append(button("Edit subscription", () => edit(sub)));
+  if (host !== null && sub.state === "stopped") panel.append(button("Edit subscription", () => edit(sub)));
   panel.append(node("small", "Local retention · Up to 24 hours. The destination may keep its own copy."),
     button("Clear local data", () => confirmChange("Clear local data",
       "Discard retained messages and pending work for this subscription?", () => change("clear", sub))),
@@ -250,7 +252,7 @@ function render(rows) {
     if (capacity_warning) article.append(node("p", "Inbox nearly full · " + pending + " pending", "blocked"));
     const actions = node("div", null, "actions");
     const active = sub.state === "listening";
-    if (!sub.collection && !sub.in_flight && (active || !(pending && sub.reason))) {
+    if (row.host !== null && !sub.collection && !sub.in_flight && (active || !(pending && sub.reason))) {
       const op = active ? "pause" : sub.state === "paused" ? "resume" : "start";
       actions.append(button(active ? "Pause" : op === "start" ? "Start" : "Resume",
         () => change(op, sub), active ? "" : "primary"));

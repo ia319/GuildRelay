@@ -124,7 +124,9 @@ impl Subscription {
     }
     pub fn binding(&self) -> Binding<'_> {
         Binding {
-            host: Host::resolve(&self.spec.conversation).map_or("", Host::key),
+            // Version two allowed arbitrary strings. Keep unresolved inboxes
+            // reachable for local recovery, without assigning them a sender.
+            host: Host::resolve(&self.spec.conversation).map_or("local", Host::key),
             conversation: &self.spec.conversation,
             subscription: &self.id,
             bot_id: self.bot,
@@ -565,6 +567,40 @@ impl Catalog {
         Ok(())
     }
 
+    pub(crate) fn read_authorized(
+        &self,
+        expected: &Subscription,
+        alive: fn(&str) -> bool,
+    ) -> Result<Value> {
+        // The grant and its selected page must share the same write lock.
+        // Otherwise a concurrent transfer to collection can leak new messages.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let current = self.get(&expected.id)?;
+        if current.version != expected.version
+            || current.owner != expected.owner
+            || current.spec != expected.spec
+        {
+            return Err(Error::Conflict);
+        }
+        let legacy = current.state == State::Stopped
+            && current.reason.is_none()
+            && current.spec.config.delivery.mode == crate::config::Mode::OnDemand
+            && Host::resolve(&current.spec.conversation).is_err();
+        if current.collection.is_some()
+            || (!legacy
+                && (current.state != State::Listening
+                    || !current.owner.as_deref().is_some_and(alive)))
+        {
+            return Err(Error::Denied);
+        }
+        let page = self.read(&current)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
     pub fn read(&self, sub: &Subscription) -> Result<Value> {
         let mut entries = self.pending(sub)?;
         let saved: Option<Vec<u8>> = self
@@ -647,12 +683,21 @@ mod tests {
         )
         .unwrap();
         let mut grants = Vec::new();
-        for target in ["notes", "reader:notes"] {
+        for target in ["notes", "reader:notes", "team:notes"] {
             let spec: Spec =
                 serde_json::from_value(json!({"guild":"2","channel":"3","conversation":target,
                 "config":{"version":1,"delivery":{"mode":"on_demand"}}}))
                 .unwrap();
-            let sub = catalog.grant(spec).unwrap();
+            let sub = if target == "team:notes" {
+                let mut old = spec.clone();
+                old.conversation = "old".into();
+                let mut grant = catalog.grant(old).unwrap();
+                grant.spec = spec;
+                catalog.save(&mut grant).unwrap();
+                grant
+            } else {
+                catalog.grant(spec).unwrap()
+            };
             let item:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},
                 "position":1,"received_at":"2026-01-01T00:00:00Z","change":{"type":"message.create","data":{
                 "author":{"type":"user","id":"9"},"content":target,"created_at":"2026-01-01T00:00:00Z",
@@ -673,7 +718,16 @@ mod tests {
         )
         .unwrap();
         for (sub, receipt) in grants {
-            let page = catalog.read(&sub).unwrap();
+            let page = if sub.spec.conversation == "team:notes" {
+                assert!(
+                    catalog
+                        .control(&sub.id, sub.version, Control::Start, "sender")
+                        .is_err()
+                );
+                catalog.read_authorized(&sub, |_| false).unwrap()
+            } else {
+                catalog.read(&sub).unwrap()
+            };
             assert_eq!(page["receipt"], receipt);
             assert_eq!(
                 page["batch"]["events"][0]["message"]["content"],
@@ -691,7 +745,53 @@ mod tests {
             account.bot,
         )
         .unwrap();
-        assert_eq!(reopened.list(None).unwrap().len(), 2);
+        assert_eq!(reopened.list(None).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_page_cannot_cross_a_transfer_to_collection() {
+        let account = Account::synthetic();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("read.db");
+        let open = || {
+            Catalog::new(
+                Store::open(&path, &[8; 32]).unwrap(),
+                account.user,
+                account.bot,
+            )
+            .unwrap()
+        };
+        let a = open();
+        let b = open();
+        let saved = a
+            .grant(
+                serde_json::from_value(json!({"guild":"2","channel":"3","conversation":"notes",
+            "config":{"version":1}}))
+                .unwrap(),
+            )
+            .unwrap();
+        let ordinary = a.control(&saved.id, 1, Control::Start, "agent").unwrap();
+        assert!(a.read_authorized(&ordinary, |_| false).is_err());
+        assert!(a.read_authorized(&ordinary, |_| true).is_ok());
+        let collection = b
+            .control(
+                &saved.id,
+                ordinary.version,
+                Control::Collect {
+                    minutes: 30,
+                    max_records: 10,
+                },
+                "window",
+            )
+            .unwrap();
+        assert!(matches!(
+            a.read_authorized(&ordinary, |_| true),
+            Err(Error::Conflict)
+        ));
+        assert!(matches!(
+            a.read_authorized(&collection, |_| true),
+            Err(Error::Denied)
+        ));
     }
     #[test]
     fn reader_pages_survive_new_arrivals_but_never_restore_a_deleted_body() {

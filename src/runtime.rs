@@ -345,13 +345,7 @@ impl Runtime {
 
     pub fn read(&mut self, sub: &Subscription) -> Result<Value> {
         self.allowed(sub.spec.guild, sub.spec.channel)?;
-        if sub.collection.is_some()
-            || sub.state != State::Listening
-            || !sub.owner.as_deref().is_some_and(is_alive)
-        {
-            return Err(Error::Denied);
-        }
-        self.catalog.read(sub)
+        self.catalog.read_authorized(sub, is_alive)
     }
 
     /// Authorize reprocessing only if each retained body still matches Discord.
