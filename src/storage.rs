@@ -108,7 +108,7 @@ impl Store {
                      PRAGMA user_version = 1;",
                 )?;
             }
-            1 | 2 => {
+            1..=3 => {
                 tx.prepare("SELECT binding, message_id, state, pending_since FROM inbox LIMIT 0")?;
             }
             _ => return Err(Error::Incompatible),

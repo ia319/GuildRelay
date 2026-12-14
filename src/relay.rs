@@ -115,7 +115,7 @@ impl Subscription {
     }
     pub fn binding(&self) -> Binding<'_> {
         Binding {
-            host: "local",
+            host: Host::resolve(&self.spec.conversation).map_or("", Host::key),
             conversation: &self.spec.conversation,
             subscription: &self.id,
             bot_id: self.bot,
@@ -192,7 +192,7 @@ impl Catalog {
         )
     }
 
-    fn new(store: Store, user: Id, bot: Id) -> Result<Self> {
+    fn new(mut store: Store, user: Id, bot: Id) -> Result<Self> {
         store.db.execute_batch("CREATE TABLE IF NOT EXISTS bindings (
             id TEXT PRIMARY KEY, user_id TEXT NOT NULL, bot TEXT NOT NULL, version INTEGER NOT NULL,
             routing TEXT UNIQUE NOT NULL, data BLOB NOT NULL
@@ -200,7 +200,34 @@ impl Catalog {
         CREATE TABLE IF NOT EXISTS read_pages (id TEXT PRIMARY KEY, receipt BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS source_position (id INTEGER PRIMARY KEY CHECK(id=1), n INTEGER NOT NULL) STRICT;
         INSERT OR IGNORE INTO source_position VALUES(1,0);")?;
+        Self::migrate_host_keys(&mut store)?;
         Ok(Self { store, user, bot })
+    }
+
+    // A binding's serialized JSON is its primary key. Update only keys owned
+    // by the catalog. An interrupted upgrade must leave both keys and version intact.
+    fn migrate_host_keys(store: &mut Store) -> Result<()> {
+        let tx = store
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 3 {
+            let mut query = tx.prepare(
+                "SELECT id, json_extract(CAST(data AS TEXT),'$.spec.conversation') FROM bindings",
+            )?;
+            let mut update = tx.prepare("UPDATE inbox SET binding=json_set(binding,'$.host',?1)
+                WHERE json_extract(binding,'$.subscription')=?2
+                AND json_extract(binding,'$.conversation')=?3 AND json_extract(binding,'$.host')='local'")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let address: String = row.get(1)?;
+                if let Ok(host) = Host::resolve(&address) {
+                    update.execute(params![host.key(), row.get::<_, String>(0)?, address])?;
+                }
+            }
+            tx.pragma_update(None, "user_version", 3)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn next_position(&self) -> Result<std::num::NonZeroU64> {
@@ -319,6 +346,7 @@ impl Catalog {
         }
         match operation {
             Control::Start | Control::Resume => {
+                sub.spec.validate()?;
                 if sub.in_flight.is_some() {
                     return Err(Error::Uncertain);
                 }
@@ -528,6 +556,64 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::message::Observation;
+    #[test]
+    fn legacy_inboxes_keep_pending_messages_and_exact_read_receipts() {
+        let account = Account::synthetic();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let mut catalog = Catalog::new(
+            Store::open(&path, &[7; 32]).unwrap(),
+            account.user,
+            account.bot,
+        )
+        .unwrap();
+        let mut grants = Vec::new();
+        for target in ["notes", "reader:notes"] {
+            let spec: Spec =
+                serde_json::from_value(json!({"guild":"2","channel":"3","conversation":target,
+                "config":{"version":1,"delivery":{"mode":"on_demand"}}}))
+                .unwrap();
+            let sub = catalog.grant(spec).unwrap();
+            let item:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},
+                "position":1,"received_at":"2026-01-01T00:00:00Z","change":{"type":"message.create","data":{
+                "author":{"type":"user","id":"9"},"content":target,"created_at":"2026-01-01T00:00:00Z",
+                "mentions":[],"embeds":[],"attachments":[]}}})).unwrap();
+            catalog
+                .store
+                .ingest([(&sub.binding(), &sub.spec.config, item)])
+                .unwrap();
+            let receipt = catalog.read(&sub).unwrap()["receipt"].clone();
+            grants.push((sub, receipt));
+        }
+        catalog.store.db.execute_batch("UPDATE inbox SET binding=json_set(binding,'$.host','local'); PRAGMA user_version=2;").unwrap();
+        drop(catalog);
+        let mut catalog = Catalog::new(
+            Store::open(&path, &[7; 32]).unwrap(),
+            account.user,
+            account.bot,
+        )
+        .unwrap();
+        for (sub, receipt) in grants {
+            let page = catalog.read(&sub).unwrap();
+            assert_eq!(page["receipt"], receipt);
+            assert_eq!(
+                page["batch"]["events"][0]["message"]["content"],
+                sub.spec.conversation
+            );
+            catalog
+                .acknowledge(&sub, &serde_json::from_value(receipt).unwrap())
+                .unwrap();
+            assert_eq!(catalog.count(&sub).unwrap(), 0);
+        }
+        drop(catalog);
+        let reopened = Catalog::new(
+            Store::open(&path, &[7; 32]).unwrap(),
+            account.user,
+            account.bot,
+        )
+        .unwrap();
+        assert_eq!(reopened.list(None).unwrap().len(), 2);
+    }
     #[test]
     fn reader_pages_survive_new_arrivals_but_never_restore_a_deleted_body() {
         let mut catalog = Catalog::in_memory(&Account::synthetic()).unwrap();

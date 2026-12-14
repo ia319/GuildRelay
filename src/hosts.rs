@@ -33,6 +33,14 @@ impl Host {
             Self::Reader => Mode::OnDemand,
         }
     }
+
+    /// Stable names for durable keys and host metadata, independent of display labels.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Reader => "reader",
+        }
+    }
 }
 
 /// Only the launcher supplies this identity. A configured reader takes
