@@ -72,7 +72,10 @@ pub(crate) struct Panel {
     embedded: bool,
     approval: Option<Approval>,
     responses: Option<std::sync::mpsc::Receiver<Value>>,
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        feature = "desktop"
+    ))]
     child: Option<std::process::Child>,
 }
 
@@ -140,7 +143,10 @@ impl Panel {
                 }
             }
             if approval.outcome.is_some() && approval.spec.take().is_some() {
-                #[cfg(all(windows, feature = "desktop"))]
+                #[cfg(all(
+                    any(windows, target_os = "macos", target_os = "linux"),
+                    feature = "desktop"
+                ))]
                 if let Some(pipe) = self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
                     use std::io::Write;
                     let _ = writeln!(
@@ -163,7 +169,7 @@ impl Panel {
     pub(crate) fn tool(&self) -> Value {
         let mut tool = json!({
             "name":"guild_relay_panel",
-            "description":"Open GuildRelay only when the user requests its panel. On a tools-only Windows host this opens a local window. Never start a subscription.",
+            "description":"Open GuildRelay only when the user requests its panel. On a tools-only desktop host this opens a local window. Never start a subscription.",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{}}
         });
         if self.embedded {
@@ -176,24 +182,32 @@ impl Panel {
         if self.embedded && !local {
             return json!({"status":"ok","view":"embedded","schema_version":"1.0"});
         }
-        let headless = ["GUILD_RELAY_HEADLESS", "SSH_CONNECTION", "SSH_CLIENT"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some())
+        let headless = (cfg!(target_os = "linux")
+            && std::env::var_os("DISPLAY").is_none()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none())
+            || ["GUILD_RELAY_HEADLESS", "SSH_CONNECTION", "SSH_CLIENT"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some())
             || std::env::var("SESSIONNAME").is_ok_and(|s| s.eq_ignore_ascii_case("services"));
-        #[cfg(all(windows, feature = "desktop"))]
+        #[cfg(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            feature = "desktop"
+        ))]
         if !headless && let Ok(state) = self.launch() {
             return json!({"status":"ok","view":"local","window":state,"schema_version":"1.0"});
         }
         json!({"status":"needs_user_action","schema_version":"1.0",
             "reason":if headless {"headless_host"}else{"desktop_unavailable"},
-            "next_action":"Open guild-relay panel on a Windows desktop with WebView2 or use the CLI."})
+            "next_action":"Open guild-relay panel on a local desktop or use the CLI."})
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        feature = "desktop"
+    ))]
     fn launch(&mut self) -> std::io::Result<&'static str> {
         use std::{
             io::{BufRead, BufReader, Write},
-            os::windows::process::CommandExt,
             process::{Command, Stdio},
         };
         let existing = self
@@ -201,9 +215,14 @@ impl Panel {
             .as_mut()
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         if !existing {
-            let mut child = Command::new(std::env::current_exe()?)
+            let mut command = Command::new(std::env::current_exe()?);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000000);
+            }
+            let mut child = command
                 .args(["panel", "--hosted"])
-                .creation_flags(0x08000000)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

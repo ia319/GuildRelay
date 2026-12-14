@@ -3,7 +3,10 @@ use std::env;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-#[cfg(all(windows, feature = "desktop"))]
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    feature = "desktop"
+))]
 mod desktop;
 
 const HELP: &str = "GuildRelay
@@ -12,7 +15,7 @@ Usage: guild-relay [OPTIONS] [connect|bind|panel|stdio|mcp|schema]
 
   connect        Link a Discord bot and subscriber on this computer
   bind           Approve an exact source and conversation interactively
-  panel          Open the local management window on Windows
+  panel          Open the local management window
   schema TYPE    Print the observation or subscription JSON Schema
   stdio          Read one JSON request per line until EOF
   mcp            Serve the GuildRelay MCP tools over stdio
@@ -40,13 +43,21 @@ fn main() -> ExitCode {
         );
     } else if args == ["panel"] || args == ["panel", "--hosted"] && !std::io::stdin().is_terminal()
     {
-        #[cfg(all(windows, feature = "desktop"))]
+        #[cfg(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            feature = "desktop"
+        ))]
         match desktop::run(args.len() == 2) {
             Ok(()) => return ExitCode::SUCCESS,
-            Err(e) => eprintln!("Could not open the panel. Check WebView2 or use the CLI. {e}"),
+            Err(e) => {
+                eprintln!("Could not open the panel. Check the system web view or use the CLI. {e}")
+            }
         }
-        #[cfg(not(all(windows, feature = "desktop")))]
-        eprintln!("The local panel needs a Windows desktop build with WebView2. Use the CLI.");
+        #[cfg(not(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            feature = "desktop"
+        )))]
+        eprintln!("The local panel needs a desktop build and a system web view. Use the CLI.");
         return ExitCode::FAILURE;
     } else if args == ["bind"] && std::io::stdin().is_terminal() {
         if let Err(e) = bind() {

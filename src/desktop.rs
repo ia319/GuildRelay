@@ -48,15 +48,22 @@ enum Work {
 
 fn open_link(link: &str) -> std::io::Result<()> {
     // Only static help URLs and the locally constructed authorization URL reach here.
-    let system = std::path::PathBuf::from(
-        std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?,
-    )
-    .join("System32");
-    Command::new(system.join("rundll32.exe"))
-        .arg("url.dll,FileProtocolHandler")
-        .arg(link)
-        .current_dir(system)
-        .spawn()?;
+    #[cfg(windows)]
+    {
+        let system = std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?,
+        )
+        .join("System32");
+        Command::new(system.join("rundll32.exe"))
+            .arg("url.dll,FileProtocolHandler")
+            .arg(link)
+            .current_dir(system)
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    Command::new("/usr/bin/open").arg(link).spawn()?;
+    #[cfg(target_os = "linux")]
+    Command::new("xdg-open").arg(link).spawn()?;
     Ok(())
 }
 
@@ -188,6 +195,21 @@ fn local_page() -> String {
         .replace("/* app */", include_str!("../ui/app.js"))
 }
 
+fn build_view(
+    builder: WebViewBuilder<'_>,
+    window: &tao::window::Window,
+) -> Result<WebView, Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let container = window.default_vbox().ok_or("Missing GTK container")?;
+        Ok(builder.build_gtk(container)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(builder.build(window)?)
+}
+
 fn reply(view: &WebView, id: u32, result: &Value) {
     // Encode as data, including keys that would have special meaning in a JS literal.
     let encoded = json!(result.to_string());
@@ -206,17 +228,16 @@ pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
     let proxy = events.create_proxy();
     let page = local_page();
     let mut context = WebContext::new(Some(relay::directory()?.join("webview")));
-    let view = isolated(&mut context, &page)
-        .with_ipc_handler(move |req| {
-            if let Ok(request) = serde_json::from_str::<Request>(req.body()) {
-                if request.input["op"] == "connect" {
-                    let _ = proxy.send_event(EventData::Prompt(request.id));
-                } else {
-                    let _ = calls.send(Work::Call(request));
-                }
+    let builder = isolated(&mut context, &page).with_ipc_handler(move |req| {
+        if let Ok(request) = serde_json::from_str::<Request>(req.body()) {
+            if request.input["op"] == "connect" {
+                let _ = proxy.send_event(EventData::Prompt(request.id));
+            } else {
+                let _ = calls.send(Work::Call(request));
             }
-        })
-        .build(&window)?;
+        }
+    });
+    let view = build_view(builder, &window)?;
     let proxy = events.create_proxy();
     if hosted {
         writeln!(std::io::stdout().lock(), "{}", json!({"ready":true}))?;
@@ -257,12 +278,12 @@ pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
                         .with_inner_size(LogicalSize::new(440, 400))
                         .build(target)?;
                     let sender = events_proxy.clone();
-                    let form = isolated(&mut context, include_str!("../ui/credentials.html"))
+                    let builder = isolated(&mut context, include_str!("../ui/credentials.html"))
                         .with_ipc_handler(move |req| {
                             let _ = sender
                                 .send_event(EventData::Submit(id, Zeroizing::new(req.into_body())));
-                        })
-                        .build(&dialog)?;
+                        });
+                    let form = build_view(builder, &dialog)?;
                     Ok((id, form, dialog))
                 };
                 if prompt.is_none()
@@ -290,6 +311,7 @@ pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(windows)]
     #[ignore = "Requires a Windows desktop and the WebView2 Runtime"]
     fn local_panel_completes_a_webview_round_trip() {
         use std::time::Instant;

@@ -170,11 +170,33 @@ pub struct Catalog {
 }
 
 pub fn directory() -> Result<PathBuf> {
-    let path = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or(access::Error::Credential)?
-        .join("guild-relay");
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(target_os = "macos")]
+    let base = absolute("HOME").map(|p| p.join("Library/Application Support"));
+    #[cfg(target_os = "linux")]
+    let base =
+        absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|p| p.join(".local/share")));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let base = absolute("LOCALAPPDATA");
+    let path = base.ok_or(access::Error::Credential)?.join("guild-relay");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)?;
+        let meta = fs::symlink_metadata(&path)?;
+        use std::os::unix::fs::PermissionsExt;
+        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+            return Err(access::Error::Credential.into());
+        }
+    }
+    #[cfg(not(unix))]
     fs::create_dir_all(&path)?;
     Ok(path)
 }

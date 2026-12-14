@@ -75,7 +75,23 @@ fn credential(name: &str) -> Result<keyring_core::Entry> {
     .map_err(|_| Error::Credential)
 }
 
-// Windows Credential Manager has no compare-and-delete operation. Serialize
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn credential(name: &str) -> Result<keyring_core::Entry> {
+    #[cfg(target_os = "macos")]
+    use apple_native_keyring_store::keychain::Store;
+    #[cfg(target_os = "linux")]
+    use dbus_secret_service_keyring_store::Store;
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        Store::new().map_err(|_| Error::Credential)?;
+    keyring_core::Entry::new_in_store(&store, "GuildRelay", name).map_err(|_| Error::Credential)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn credential(_: &str) -> Result<keyring_core::Entry> {
+    Err(Error::Credential)
+}
+
+// System credential stores lack a shared compare-and-delete operation. Serialize
 // GuildRelay writers across processes so repair cannot race a stale removal.
 pub(crate) fn credential_guard() -> Result<std::fs::File> {
     let file = crate::relay::lock("credential.lock").map_err(|_| Error::Credential)?;
@@ -83,28 +99,34 @@ pub(crate) fn credential_guard() -> Result<std::fs::File> {
     Ok(file)
 }
 
-#[cfg(windows)]
 pub(crate) fn database_key() -> Result<Zeroizing<[u8; 32]>> {
     let entry = credential("inbox-key")?;
     match entry.get_secret() {
         Ok(raw) => {
             let raw = Zeroizing::new(raw);
+            #[cfg(target_os = "linux")]
+            let raw = Zeroizing::new(
+                URL_SAFE_NO_PAD
+                    .decode(raw.as_slice())
+                    .map_err(|_| Error::Credential)?,
+            );
             Ok(Zeroizing::new(
                 raw.as_slice().try_into().map_err(|_| Error::Credential)?,
             ))
         }
         Err(keyring_core::Error::NoEntry) => {
             let key = random_key()?;
+            // Some Linux Secret Service providers accept only UTF-8 values.
+            #[cfg(target_os = "linux")]
+            entry
+                .set_secret(Zeroizing::new(URL_SAFE_NO_PAD.encode(*key)).as_bytes())
+                .map_err(|_| Error::Credential)?;
+            #[cfg(not(target_os = "linux"))]
             entry.set_secret(&*key).map_err(|_| Error::Credential)?;
             Ok(key)
         }
         Err(_) => Err(Error::Credential),
     }
-}
-
-#[cfg(not(windows))]
-pub(crate) fn database_key() -> Result<Zeroizing<[u8; 32]>> {
-    Err(Error::Credential)
 }
 
 fn agent() -> ureq::Agent {
@@ -369,7 +391,6 @@ impl Account {
         )
     }
 
-    #[cfg(windows)]
     pub fn save(&self) -> Result<()> {
         let _guard = credential_guard()?;
         let entry = credential("discord")?;
@@ -390,7 +411,6 @@ impl Account {
         );
         entry.set_secret(&secret).map_err(|_| Error::Credential)
     }
-    #[cfg(windows)]
     pub fn saved() -> Result<Self> {
         let stored = Zeroizing::new(credential("discord")?.get_secret().map_err(
             |error| match error {
@@ -401,7 +421,6 @@ impl Account {
         Self::decode(&stored)
     }
 
-    #[cfg(any(windows, test))]
     fn decode(stored: &[u8]) -> Result<Self> {
         let (bot, user, name, token, bearer): (Id, Id, String, String, String) =
             serde_json::from_slice(stored).map_err(|_| Error::InvalidCredential)?;
@@ -417,23 +436,10 @@ impl Account {
             http: agent(),
         })
     }
-    #[cfg(windows)]
     pub fn forget() -> Result<()> {
         credential("discord")?
             .delete_credential()
             .map_err(|_| Error::Credential)
-    }
-    #[cfg(not(windows))]
-    pub fn save(&self) -> Result<()> {
-        Err(Error::Credential)
-    }
-    #[cfg(not(windows))]
-    pub fn saved() -> Result<Self> {
-        Err(Error::Credential)
-    }
-    #[cfg(not(windows))]
-    pub fn forget() -> Result<()> {
-        Err(Error::Credential)
     }
 }
 

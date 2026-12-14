@@ -73,7 +73,7 @@ function settings() {
   const active = snapshot.subscriptions.some(row => row.subscription.state === "listening");
   show("Connection", node("h3", snapshot.bot), node("p", snapshot.temporary ?
     "Session only. Closing this window clears this session’s data." :
-    "Saved in Windows Credential Manager. Forgetting the connection keeps encrypted subscriptions on this PC."),
+    "Saved in your system credential store. Forgetting the connection keeps encrypted subscriptions on this computer."),
     node("p", active ? "Stop monitoring before changing the connection." :
     "You can revoke access separately in Discord under Authorized Apps."));
   if (active) return;
