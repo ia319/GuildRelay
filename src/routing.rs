@@ -184,6 +184,7 @@ mod tests {
             account: id(5),
             bot: id(6),
             state: State::Listening,
+            collection: None,
             owner: None,
             reason: None,
             last_turn: None,

@@ -142,17 +142,29 @@ def local(page):
       response = {...response, subscriptions:[{pending:12,capacity_warning:true,owned_here:true,
         subscription:{id:"a",version:8,owner:"this",state:"listening",
           spec:{guild:"3",channel:"123456789012345678",conversation:"c".repeat(100),
-                selection:{},config:{delivery:{mode:"on_demand"}}}}}]};
+                selection:{},config:{delivery:{mode:"on_demand",max_pending_messages:5000}}}}}]};
       return refresh();
     }""")
     page.wait_for_selector("text=Stop all")
     assert "No automatic" in page.inner_text("#list")
+    page.click("text=Timed collection")
+    assert not page.evaluate("calls.some(v=>v.op==='collect')")
+    page.locator("dialog button.primary").click()
+    assert page.evaluate("calls.find(v=>v.op==='collect')") == {
+        "op":"collect","id":"a","version":8,"minutes":60,"max_records":500}
+    page.evaluate("""() => {
+      response = structuredClone(response);
+      response.subscriptions[0].subscription.collection={until:"2030-01-01T00:00:00Z",max_records:500};
+      return refresh();
+    }""")
+    assert "Collecting only" in page.text_content("#list")
+    assert not page.get_by_role("button", name="Read pending").count()
     fits(page)
     page.get_by_role("button", name="Stop", exact=True).click()
     assert page.evaluate("calls.find(v=>v.op==='stop')") == {"op": "stop", "id": "a", "version": 8}
     page.evaluate("""() => {
       response = structuredClone(response);
-      Object.assign(response.subscriptions[0].subscription, {state:"blocked",reason:"backlog_full"});
+      Object.assign(response.subscriptions[0].subscription, {state:"blocked",reason:"backlog_full",collection:null});
       return refresh();
     }""")
     page.wait_for_selector("text=Verify retained messages")

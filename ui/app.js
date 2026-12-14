@@ -119,26 +119,54 @@ async function inspect(sub, history) {
   }
 }
 
-function detail({ subscription: sub, pending, owned_here }) {
+function collect(sub) {
+  const form = node("form");
+  const minutes = field(form, "Minutes (1–1440)", 60);
+  minutes.max = 1440;
+  const cap = sub.spec.config.delivery.max_pending_messages;
+  const limit = field(form, "Maximum retained records (up to " + cap + ")", Math.min(cap, 500));
+  limit.max = cap;
+  const start = button("Collect without delivery", async () => {
+    if (form.reportValidity()) await change("collect", sub, {
+      minutes: Number(minutes.value), max_records: Number(limit.value)
+    });
+  }, "primary");
+  form.append(start);
+  form.onsubmit = event => { event.preventDefault(); start.click(); };
+  show("Collect without delivery", node("h3", "#" + (sub.source_name || sub.spec.channel)),
+    node("p", "This window will own collection even if the agent closes. No model calls or automatic file downloads. Close this window or press Stop to end collection."),
+    node("p", "Existing records count toward the limit. Review pending messages before restarting delivery to " + sub.spec.conversation + "."), form);
+}
+
+function detail({ subscription: sub, pending, owned_here, pending_range }) {
   const panel = node("section", null, "surface stack");
   const delivery = sub.spec.config.delivery;
   const mode = delivery.mode === "batch" ? "Every " + delivery.interval_seconds + "s" : modes[delivery.mode];
-  panel.append(node("h2", "Delivery"), node("div", mode + " · " + pending + " pending"));
+  panel.append(node("h2", sub.collection ? "Collection only" : "Delivery"),
+    node("div", (sub.collection ? "Delivery suspended" : mode) + " · " + pending + " pending"));
+  if (sub.collection) {
+    panel.append(node("p", "Stops at " + new Date(sub.collection.until).toLocaleString()
+      + " or " + sub.collection.max_records + " records. No automatic delivery."));
+  }
   if (delivery.mode === "on_demand") panel.append(node("p", "No automatic delivery to this conversation."));
   if (sub.owner) panel.append(node("small", owned_here ?
     (bridge.local ? "Owned by this window" : "Owned by this agent") : "Owned by another session"));
   if (sub.last_delivery) panel.append(node("small", "Last delivery · " + new Date(sub.last_delivery).toLocaleString()));
   if (sub.gap) panel.append(node("p", "Some updates may be missing. Check channel history.", "blocked"));
-  if (sub.state === "listening") {
+  if (sub.state === "listening" && !sub.collection) {
     panel.append(button("Read pending", () => inspect(sub, false)));
   }
-  if (sub.spec.selection?.allow_history) {
+  if (sub.spec.selection?.allow_history && !sub.collection) {
     panel.append(button("View history", () => inspect(sub, true)));
   }
   const config = node("details");
   config.append(node("summary", "Approved settings"), node("pre", JSON.stringify(sub.spec, null, 2)));
   panel.append(config);
-  if (!bridge.local || sub.state === "listening") return panel;
+  if (!bridge.local) return panel;
+  if (!sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
+    panel.append(button("Timed collection", () => collect(sub)));
+  }
+  if (sub.state === "listening") return panel;
   if (sub.in_flight) {
     panel.append(node("p", "Check the destination before resolving this uncertain delivery."),
       node("pre", JSON.stringify(sub.in_flight, null, 2)),
@@ -149,7 +177,13 @@ function detail({ subscription: sub, pending, owned_here }) {
     return panel;
   }
   if (pending && sub.reason) {
-    panel.append(button("Verify retained messages", () => change("recover", sub)));
+    panel.append(button("Verify retained messages", () => {
+      const range = pending_range ? pending_range.map(value => new Date(value).toLocaleString()).join(" – ") : "";
+      show("Verify retained messages", node("h3", "#" + (sub.source_name || sub.spec.channel) + " → " + sub.spec.conversation),
+        node("p", pending + " pending · " + range),
+        node("p", "Recheck access and retained content before allowing a separate restart for this destination."),
+        button("Verify and allow restart", () => change("recover", sub), "primary"));
+    }));
   }
   if (sub.state === "stopped") panel.append(button("Edit subscription", () => edit(sub)));
   panel.append(node("small", "Local retention · Up to 24 hours. The destination may keep its own copy."),
@@ -195,14 +229,14 @@ function render(rows) {
       render(rows);
       if (matchMedia("(max-width: 720px)").matches) el("list").lastChild.scrollIntoView();
     }, "link source");
-    top.append(label, node("strong", sub.state, sub.state));
+    top.append(label, node("strong", sub.collection ? "Collecting only" : sub.state, sub.state));
     article.append(top, node("small", "Server " + spec.guild + (spec.selection?.message ? " · Message " + spec.selection.message : "")),
       node("div", "→ " + spec.conversation, "target"));
     if (sub.reason && sub.reason !== "stopped") article.append(node("p", sub.reason.replaceAll("_", " "), "blocked"));
     if (capacity_warning) article.append(node("p", "Inbox nearly full · " + pending + " pending", "blocked"));
     const actions = node("div", null, "actions");
     const active = sub.state === "listening";
-    if (!sub.in_flight && (active || !(pending && sub.reason))) {
+    if (!sub.collection && !sub.in_flight && (active || !(pending && sub.reason))) {
       const op = active ? "pause" : sub.state === "paused" ? "resume" : "start";
       actions.append(button(active ? "Pause" : op === "start" ? "Start" : "Resume",
         () => change(op, sub), active ? "" : "primary"));

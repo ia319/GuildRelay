@@ -117,11 +117,11 @@ impl Runtime {
     pub fn list(&self, conversation: Option<&str>) -> Result<Vec<Subscription>> {
         let mut subs = self.catalog.list(conversation)?;
         for sub in &mut subs {
-            if sub.state == State::Listening && !sub.owner.as_deref().is_some_and(is_alive) {
-                sub.state = State::Stopped;
-                sub.owner = None;
-                sub.last_turn = None;
-                sub.reason = Some("host_closed".into());
+            if sub.collection.as_ref().is_some_and(|c| c.until <= now()) {
+                sub.stop("collection_expired");
+                self.catalog.save(sub)?;
+            } else if sub.state == State::Listening && !sub.owner.as_deref().is_some_and(is_alive) {
+                sub.stop("host_closed");
                 self.catalog.save(sub)?;
             }
         }
@@ -265,8 +265,14 @@ impl Runtime {
     }
 
     pub fn control(&mut self, id: &str, version: i64, op: Control) -> Result<Subscription> {
-        if matches!(op, Control::Start | Control::Resume) {
+        if matches!(
+            op,
+            Control::Start | Control::Resume | Control::Collect { .. }
+        ) {
             let sub = self.catalog.get(id)?;
+            if version != sub.version {
+                return Err(Error::Conflict);
+            }
             self.allowed(sub.spec.guild, sub.spec.channel)?;
             if self.guard.is_none() {
                 let file = tempfile::Builder::new()
@@ -290,7 +296,10 @@ impl Runtime {
 
     pub fn read(&mut self, sub: &Subscription) -> Result<Value> {
         self.allowed(sub.spec.guild, sub.spec.channel)?;
-        if sub.state != State::Listening || !sub.owner.as_deref().is_some_and(is_alive) {
+        if sub.collection.is_some()
+            || sub.state != State::Listening
+            || !sub.owner.as_deref().is_some_and(is_alive)
+        {
             return Err(Error::Denied);
         }
         self.catalog.read(sub)
@@ -415,7 +424,10 @@ impl Runtime {
         subscriptions.sort_by_key(|s| s.last_delivery);
         let mut sent = std::collections::HashSet::new();
         for sub in subscriptions {
-            if sub.state != State::Listening || sent.contains(&sub.spec.conversation) {
+            if sub.state != State::Listening
+                || sub.collection.is_some()
+                || sent.contains(&sub.spec.conversation)
+            {
                 continue;
             }
             let before = sub.last_delivery;
@@ -647,7 +659,7 @@ impl Runtime {
         }
         let mut raw = data.clone();
         sub.spec.selection.project(&mut raw);
-        let events = crate::discord::Channel {
+        let mut events = crate::discord::Channel {
             channel,
             ..sub.source()
         }
@@ -657,6 +669,22 @@ impl Runtime {
             return Err(Error::Conflict);
         }
         let binding = sub.at(channel);
+        if let Some(collection) = &sub.collection {
+            if now() >= collection.until || !sub.owner.as_deref().is_some_and(is_alive) {
+                return Err(Error::Conflict);
+            }
+            // Unknown deletes would allocate tombstones outside the approved
+            // budget. Only enrolled messages need a withdrawal in this mode.
+            if matches!(kind, "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK") {
+                let mut known = Vec::new();
+                for event in events {
+                    if self.catalog.store.lookup(&binding, event.key)?.is_some() {
+                        known.push(event);
+                    }
+                }
+                events = known;
+            }
+        }
         let decisions = self.catalog.store.ingest_guarded(
             events.into_iter().map(|e| (&binding, &sub.spec.config, e)),
             Some((&sub.id, sub.version)),
@@ -748,11 +776,21 @@ impl Runtime {
         let mut rows = Vec::new();
         for sub in self.list(conversation)? {
             let pending = self.catalog.count(&sub)?;
-            let capacity = sub.spec.config.delivery.max_pending_messages.get();
-            let warning = pending >= capacity - capacity / 5;
+            let (used, capacity) = if let Some(c) = &sub.collection {
+                (self.catalog.retained(&sub)?, c.max_records)
+            } else {
+                (pending, sub.spec.config.delivery.max_pending_messages.get())
+            };
+            let warning = used >= capacity - capacity / 5;
             let owned_here = sub.owner.as_ref() == Some(&self.owner);
             let host = Host::resolve(&sub.spec.conversation).ok().map(Host::key);
-            rows.push(json!({"subscription":sub,"host":host,"pending":pending,"capacity_warning":warning,"owned_here":owned_here}));
+            let pending_range = if pending > 0 && sub.reason.is_some() {
+                self.catalog.pending_range(&sub)?
+            } else {
+                None
+            };
+            rows.push(json!({"subscription":sub,"host":host,"pending":pending,"pending_range":pending_range,
+                "capacity_warning":warning,"owned_here":owned_here}));
         }
         Ok(
             json!({"bot":self.account.name,"bot_id":self.account.bot,"subscriptions":rows,
@@ -772,6 +810,105 @@ impl Drop for Runtime {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn timed_collection_cannot_deliver_or_be_extended_by_an_agent() {
+        use crate::control::{Caller, invoke};
+        let r = Runtime::open(Account::synthetic(), true).unwrap();
+        let spec: Spec = serde_json::from_value(
+            json!({"guild":"1","channel":"2","conversation":"feed","config":{"version":1}}),
+        )
+        .unwrap();
+        let saved = r.catalog.grant(spec).unwrap();
+        let mut runtime = Some(r);
+        let caller = Caller::Agent(Some("feed".into()));
+        let denied = invoke(
+            &mut runtime,
+            &caller,
+            json!({"op":"collect","id":saved.id,"version":1,"minutes":30,"max_records":10}),
+        );
+        assert_eq!(denied["status"], "error");
+        let mut r = runtime.unwrap();
+        for (minutes, max_records) in [(0, 1), (1441, 1), (20, 0), (20, 5001)] {
+            assert!(
+                r.catalog
+                    .control(
+                        &saved.id,
+                        1,
+                        Control::Collect {
+                            minutes,
+                            max_records
+                        },
+                        "window"
+                    )
+                    .is_err()
+            );
+        }
+        let mut sub = r
+            .catalog
+            .control(
+                &saved.id,
+                1,
+                Control::Collect {
+                    minutes: 30,
+                    max_records: 1,
+                },
+                "window",
+            )
+            .unwrap();
+        assert!(
+            r.catalog
+                .control(&sub.id, sub.version, Control::Resume, "agent")
+                .is_err()
+        );
+        r.schedule(std::slice::from_mut(&mut sub), |_, _| {
+            panic!("collection must never submit")
+        })
+        .unwrap();
+        let event = sub
+            .source()
+            .observations(
+                "MESSAGE_CREATE",
+                &json!({"id":"4","channel_id":"2","author":{"id":"9"},"content":"pending",
+            "timestamp":"2026-01-01T00:00:00Z","attachments":[],"embeds":[],"mentions":[]}),
+                1.try_into().unwrap(),
+                now(),
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+        r.catalog
+            .store
+            .ingest([(&sub.binding(), &sub.spec.config, event)])
+            .unwrap();
+        r.catalog.enforce_capacity(&mut sub).unwrap();
+        assert_eq!(sub.reason.as_deref(), Some("collection_full"));
+        assert!(
+            r.catalog
+                .control(&sub.id, sub.version, Control::Start, "agent")
+                .is_err()
+        );
+        assert!(r.catalog.pending_range(&sub).unwrap().is_some());
+        r.catalog.discard(&sub, false).unwrap();
+        let mut expiring = r
+            .catalog
+            .control(
+                &sub.id,
+                sub.version + 1,
+                Control::Collect {
+                    minutes: 30,
+                    max_records: 1,
+                },
+                "window",
+            )
+            .unwrap();
+        expiring.collection.as_mut().unwrap().until = now();
+        r.catalog.save(&mut expiring).unwrap();
+        let ended = r.list(None).unwrap().pop().unwrap();
+        assert_eq!(ended.reason.as_deref(), Some("collection_expired"));
+        assert_eq!(ended.state, State::Stopped);
+        assert!(ended.collection.is_none() && ended.owner.is_none());
+    }
 
     #[test]
     fn host_exit_and_uncertain_submissions_do_not_consume_pending_work() {

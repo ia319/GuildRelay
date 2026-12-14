@@ -88,6 +88,12 @@ pub enum State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Collection {
+    pub until: DateTime<Utc>,
+    pub max_records: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subscription {
     pub id: String,
     #[serde(default)]
@@ -97,6 +103,9 @@ pub struct Subscription {
     pub account: Id,
     pub bot: Id,
     pub state: State,
+    /// A local, expiring intake-only grant. Never infer this from configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<Collection>,
     pub owner: Option<String>,
     pub reason: Option<String>,
     pub last_turn: Option<String>,
@@ -133,6 +142,14 @@ impl Subscription {
         self.state = State::Blocked;
         self.reason = Some(reason.into());
         self.owner = None;
+        self.collection = None;
+    }
+    pub(crate) fn stop(&mut self, reason: &str) {
+        self.state = State::Stopped;
+        self.collection = None;
+        self.owner = None;
+        self.last_turn = None;
+        self.reason = Some(reason.into());
     }
 }
 
@@ -142,6 +159,7 @@ pub enum Control {
     Pause,
     Resume,
     Stop,
+    Collect { minutes: u16, max_records: u32 },
 }
 
 /// Private per-user database. All mutations check the version read by the caller.
@@ -299,6 +317,7 @@ impl Catalog {
             account: self.user,
             bot: self.bot,
             state: State::Stopped,
+            collection: None,
             owner: None,
             reason: None,
             last_turn: None,
@@ -345,12 +364,34 @@ impl Catalog {
             return Err(Error::Conflict);
         }
         match operation {
-            Control::Start | Control::Resume => {
+            Control::Start | Control::Resume | Control::Collect { .. } => {
                 sub.spec.validate()?;
                 if sub.in_flight.is_some() {
                     return Err(Error::Uncertain);
                 }
-                if sub.state == State::Listening {
+                if sub.collection.is_some() {
+                    return Err(Error::Conflict);
+                }
+                if let Control::Collect {
+                    minutes,
+                    max_records,
+                } = operation
+                {
+                    if !(1..=1440).contains(&minutes)
+                        || max_records == 0
+                        || max_records > sub.spec.config.delivery.max_pending_messages.get()
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    if self.retained(&sub)? >= max_records {
+                        return Err(Error::Conflict);
+                    }
+                    sub.last_turn = None;
+                    sub.collection = Some(Collection {
+                        until: now() + chrono::Duration::minutes(minutes.into()),
+                        max_records,
+                    });
+                } else if sub.state == State::Listening {
                     return Ok(sub);
                 }
                 if sub.owner.is_none() && sub.reason.is_some() && self.count(&sub)? > 0 {
@@ -363,18 +404,12 @@ impl Catalog {
                 sub.owner = Some(owner.into());
                 sub.reason = None;
             }
-            Control::Pause | Control::Stop => {
-                sub.state = if operation == Control::Pause {
-                    State::Paused
-                } else {
-                    State::Stopped
-                };
+            Control::Pause if sub.collection.is_none() => {
+                sub.state = State::Paused;
                 sub.owner = None;
                 sub.last_turn = None;
-                if operation == Control::Stop {
-                    sub.reason = Some("stopped".into());
-                }
             }
+            Control::Pause | Control::Stop => sub.stop("stopped"),
         }
         self.save(&mut sub)?;
         Ok(sub)
@@ -384,7 +419,29 @@ impl Catalog {
         Ok(self.store.db.query_row("SELECT count(*) FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND pending_since IS NOT NULL AND expires_at>unixepoch()",[&sub.id],|r|r.get(0))?)
     }
 
+    pub(crate) fn retained(&self, sub: &Subscription) -> Result<u32> {
+        Ok(self.store.db.query_row("SELECT count(*) FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND expires_at>unixepoch()",[&sub.id],|r|r.get(0))?)
+    }
+
+    pub(crate) fn pending_range(&self, sub: &Subscription) -> Result<Option<[DateTime<Utc>; 2]>> {
+        let (start,end):(Option<i64>,Option<i64>)=self.store.db.query_row(
+            "SELECT min(pending_since),max(pending_since) FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND expires_at>unixepoch()",
+            [&sub.id],|row| Ok((row.get(0)?,row.get(1)?)))?;
+        Ok(start
+            .and_then(DateTime::from_timestamp_micros)
+            .zip(end.and_then(DateTime::from_timestamp_micros))
+            .map(|(a, b)| [a, b]))
+    }
+
     pub fn enforce_capacity(&self, sub: &mut Subscription) -> Result<()> {
+        if let Some(collection) = &sub.collection {
+            if self.retained(sub)? >= collection.max_records {
+                sub.stop("collection_full");
+                sub.gap = true;
+                self.save(sub)?;
+            }
+            return Ok(());
+        }
         let used = self.count(sub)?;
         let limit = sub.spec.config.delivery.max_pending_messages.get();
         if used < limit {

@@ -48,6 +48,8 @@ pub struct Request {
     pub query: Option<crate::history::Query>,
     pub file: Option<crate::attachment::FileRequest>,
     pub interval_seconds: Option<std::num::NonZeroU32>,
+    pub minutes: Option<u16>,
+    pub max_records: Option<u32>,
 }
 
 fn handoff(reason: &str, next: &str) -> Value {
@@ -62,6 +64,9 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
     let Ok(scope) = caller.scope() else {
         return Ok(handoff("missing_host_identity", "open_local_panel"));
     };
+    if request.op == "collect" && scope.is_some() {
+        return Err(Error::Denied);
+    }
     if request.op == "forget_invalid" {
         if scope.is_some() || runtime.is_some() {
             return Err(Error::Denied);
@@ -207,6 +212,9 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
     if scope.is_some_and(|s| s != sub.spec.conversation) {
         return Err(Error::Denied);
     }
+    if sub.collection.is_some() && request.op != "stop" {
+        return Err(Error::Conflict);
+    }
     if request.op == "read" {
         return runtime.read(&sub);
     }
@@ -220,6 +228,10 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
         return Err(Error::Conflict);
     }
     let op = match request.op.as_str() {
+        "collect" if local => Control::Collect {
+            minutes: request.minutes.ok_or(Error::Invalid)?,
+            max_records: request.max_records.ok_or(Error::Invalid)?,
+        },
         "start" => Control::Start,
         "resume" => Control::Resume,
         "pause" => Control::Pause,
