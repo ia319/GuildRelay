@@ -76,4 +76,6 @@ The [check script](../scripts/check.sh) checks for carriage returns and UTF-8 by
 
 Run `python -B tests/release.py` for offline checks of tag matching, target detection, archive integrity and signing failure handling. The tests use synthetic executable headers and signing fixtures. The [CI workflow](../.github/workflows/ci.yml) calls the [native build workflow](../.github/workflows/build.yml) for Windows, macOS and Linux. See the [release guide](releasing.md) for publication and signing.
 
+Run `python -B tests/test_process_tree.py` to check that a timeout stops the launcher and its child processes even when a child holds an output pipe open. This check runs in CI without Codex.
+
 With a Codex CLI that supports `plugin/read` and `mcpServerStatus/list`, run `python -B tests/codex_install.py` after building the package. The test installs a synthetic older version in a temporary profile, upgrades it from the same path and compares the cached files. It checks the installed version, listing, onboarding skill and MCP tools before removing the test plugin. It does not exercise the desktop plugin browser or use live Discord credentials.

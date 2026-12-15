@@ -7,9 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import tomllib
+
+from process_tree import process_tree
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKET = ROOT / "target/marketplace"
@@ -22,8 +23,7 @@ VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["pack
 
 def check_installed_plugin(codex, base, env, source):
     """Check onboarding and tool discovery through the installed host."""
-    with subprocess.Popen([codex, "app-server"], cwd=base, env=env, encoding="utf-8",
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
+    with process_tree([codex, "app-server"], cwd=base, env=env, timeout=30, stderr=subprocess.DEVNULL) as server:
         def request(identifier, method, params):
             packet = {"id": identifier, "method": method, "params": params}
             print(json.dumps(packet), file=server.stdin, flush=True)
@@ -34,22 +34,14 @@ def check_installed_plugin(codex, base, env, source):
                     return reply["result"]
             raise RuntimeError(f"Codex closed the connection during {method}")
 
-        # Keep stdin open until Codex replies. Early EOF can discard outstanding requests.
-        timeout = threading.Timer(30, server.kill)
-        timeout.start()
-        try:
-            request(1, "initialize", {"clientInfo": {"name": "guildrelay-test", "version": VERSION},
-                                      "capabilities": {"experimentalApi": True}})
-            print('{"method":"initialized","params":{}}', file=server.stdin, flush=True)
-            detail = request(2, "plugin/read", {
-                "marketplacePath": str(source / ".agents/plugins/marketplace.json"),
-                "pluginName": "guild-relay",
-            })["plugin"]
-            servers = request(3, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"})["data"]
-        finally:
-            server.stdin.close()
-            server.wait()
-            timeout.cancel()
+        request(1, "initialize", {"clientInfo": {"name": "guildrelay-test", "version": VERSION},
+                                  "capabilities": {"experimentalApi": True}})
+        print('{"method":"initialized","params":{}}', file=server.stdin, flush=True)
+        detail = request(2, "plugin/read", {
+            "marketplacePath": str(source / ".agents/plugins/marketplace.json"),
+            "pluginName": "guild-relay",
+        })["plugin"]
+        servers = request(3, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"})["data"]
     assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
     relay = next(server for server in servers if server["name"] == "guild-relay")
     assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()
@@ -77,11 +69,11 @@ def verify(base):
         raise SystemExit("Install the Codex CLI to run the plugin lifecycle test.")
 
     def cli(*args):
-        result = subprocess.run([codex, "plugin", *args, "--json"], cwd=base, env=env,
-                                capture_output=True, encoding="utf-8", timeout=30)
-        if result.returncode:
-            raise RuntimeError(result.stderr)
-        return json.loads(result.stdout)
+        with process_tree([codex, "plugin", *args, "--json"], cwd=base, env=env, timeout=30) as child:
+            output, errors = child.communicate()
+        if child.returncode:
+            raise RuntimeError(errors)
+        return json.loads(output)
 
     # Model an upgrade from a local package that had only the Discord skill.
     source = base / "local marketplace"

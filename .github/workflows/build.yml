@@ -46,6 +46,7 @@ jobs:
         run: |
           bash scripts/check.sh
           python -B tests/release.py
+          python -B tests/test_process_tree.py
       - name: Build and test the native marketplace
         run: |
           python -B scripts/package.py
