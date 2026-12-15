@@ -8,6 +8,26 @@ use guild_relay::storage::{Binding, Error, Store};
 
 const TEST_KEY: [u8; 32] = [42; 32];
 
+fn database_dir() -> tempfile::TempDir {
+    // SQLCipher rejects symlinks in any path component, including /var on macOS.
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    tempfile::tempdir_in(root).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn database_paths_cannot_traverse_a_symlink() {
+    let dir = database_dir();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    assert!(matches!(
+        Store::open(&alias.join("state.db"), &TEST_KEY),
+        Err(Error::Database(rusqlite::Error::SqliteFailure(code, _)))
+            if code.extended_code == rusqlite::ffi::SQLITE_CANTOPEN_SYMLINK
+    ));
+    assert!(!dir.path().join("state.db").exists());
+}
+
 fn binding(host: &str) -> Binding<'_> {
     let key = baseline().key;
     Binding {
@@ -22,7 +42,7 @@ fn binding(host: &str) -> Binding<'_> {
 
 #[test]
 fn encrypted_state_survives_restart_and_rejects_wrong_keys() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = database_dir();
     let path = directory.path().join("inbox.db");
     let target = binding("one");
     let config = Config::parse("version=1").unwrap();
@@ -51,7 +71,7 @@ fn encrypted_state_survives_restart_and_rejects_wrong_keys() {
 
 #[test]
 fn plaintext_databases_are_never_converted_or_overwritten() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = database_dir();
     let path = directory.path().join("plaintext.db");
     rusqlite::Connection::open(&path)
         .unwrap()
@@ -64,7 +84,7 @@ fn plaintext_databases_are_never_converted_or_overwritten() {
 
 #[test]
 fn transactions_isolate_targets_and_reject_cross_channel_events() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = database_dir();
     let mut store = Store::open(&directory.path().join("state.db"), &TEST_KEY).unwrap();
     let (a, b) = (binding("one"), binding("two"));
     let config = Config::parse("version=1").unwrap();
@@ -100,7 +120,7 @@ fn transactions_isolate_targets_and_reject_cross_channel_events() {
 
 #[test]
 fn a_second_connection_cannot_consume_a_newer_edit_with_an_old_receipt() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = database_dir();
     let path = dir.path().join("state.db");
     let mut first = Store::open(&path, &TEST_KEY).unwrap();
     let mut second = Store::open(&path, &TEST_KEY).unwrap();
@@ -137,7 +157,7 @@ fn a_second_connection_cannot_consume_a_newer_edit_with_an_old_receipt() {
 
 #[test]
 fn a_late_first_receipt_releases_one_bodyless_withdrawal_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = database_dir();
     let path = dir.path().join("state.db");
     let (a, b) = (binding("one"), binding("two"));
     let config = Config::parse("version=1").unwrap();
@@ -180,7 +200,7 @@ fn a_late_first_receipt_releases_one_bodyless_withdrawal_after_restart() {
 
 #[test]
 fn a_first_receipt_survives_intervening_edits_and_requalification() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = database_dir();
     let path = dir.path().join("state.db");
     let target = binding("one");
     let config = Config::parse("version=1\n[filter]\ninclude_keywords=['Deployment']").unwrap();
@@ -240,7 +260,7 @@ fn a_first_receipt_survives_intervening_edits_and_requalification() {
 
 #[test]
 fn unsolicited_edits_do_not_allocate_rows_and_bulk_deletion_is_durable() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = database_dir();
     let path = directory.path().join("state.db");
     let target = binding("one");
     let config = Config::parse("version=1").unwrap();

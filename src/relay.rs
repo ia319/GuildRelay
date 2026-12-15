@@ -675,7 +675,7 @@ mod tests {
     fn legacy_inboxes_keep_pending_messages_and_exact_read_receipts() {
         let account = Account::synthetic();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy.db");
+        let path = dir.path().canonicalize().unwrap().join("legacy.db");
         let mut catalog = Catalog::new(
             Store::open(&path, &[7; 32]).unwrap(),
             account.user,
@@ -752,7 +752,7 @@ mod tests {
     fn a_page_cannot_cross_a_transfer_to_collection() {
         let account = Account::synthetic();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("read.db");
+        let path = dir.path().canonicalize().unwrap().join("read.db");
         let open = || {
             Catalog::new(
                 Store::open(&path, &[8; 32]).unwrap(),

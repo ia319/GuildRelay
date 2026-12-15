@@ -14,7 +14,7 @@ The data directory also holds runtime locks and a `webview` subdirectory. On Uni
 
 ## Open a store
 
-1. Choose a file in an existing private directory. Generate a random 32-byte database key and keep it separately from the file. Never use a Discord token as the key.
+1. Choose a file in an existing private directory. On Unix, use a path without symbolic links in any component. SQLCipher opens the database with `SQLITE_OPEN_NOFOLLOW`. Generate a random 32-byte database key and keep it separately from the file. Never use a Discord token as the key.
 2. Call `Store::open(path, &key)`. The method opens the file for reading and writing, creating it if absent. It supplies the key through the SQLCipher key API, clears the temporary key representation, and checks for cipher support. The caller retains responsibility for its original key.
 3. Reopen the file with the same key. If the key fails, check the selected path and key source before retrying. The library has no recovery key or automatic plaintext conversion.
 
