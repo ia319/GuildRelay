@@ -4,6 +4,11 @@
 </h1>
 
 <p align="center">
+  <a href="https://github.com/ia319/GuildRelay/actions/workflows/ci.yml"><img src="https://github.com/ia319/GuildRelay/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
+  <a href="https://github.com/ia319/GuildRelay/releases"><img src="https://img.shields.io/github/v/release/ia319/GuildRelay" alt="Latest release"></a>
+</p>
+
+<p align="center">
   <strong>Send Discord updates to the Codex conversations you choose.</strong>
 </p>
 
@@ -13,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/installation.md#choose-a-package">Download</a> &emsp;
+  <a href="https://github.com/ia319/GuildRelay/releases">Download</a> &emsp;
   <a href="#get-started">Get&nbsp;started</a> &emsp;
   <a href="#use-the-codex-plugin">Codex&nbsp;plugin</a> &emsp;
   <a href="#documentation">Documentation</a> &emsp;
@@ -41,7 +46,7 @@
 
 ## Get started
 
-1. Open **Releases** on GitHub and [choose the ZIP and checksum for your system and CPU](docs/installation.md#choose-a-package). Install the verified package without a Rust toolchain. If no release is available, [build from source](docs/building.md).
+1. [Choose the package for your system and CPU](docs/installation.md#choose-a-package). Download the ZIP and matching checksum from [GitHub Releases](https://github.com/ia319/GuildRelay/releases), then [verify and install the archive](docs/installation.md#install-guildrelay).
 2. [Connect a Discord bot](docs/discord.md#connect-a-bot) and authorize your account. Enter the token only in the local credential window or the terminal's hidden prompt.
 3. For automatic delivery, [open a dedicated Codex conversation](docs/delivery.md#destination-requirements) with a read-only sandbox and network access disabled.
 4. In the [desktop panel](docs/panel.md#create-and-edit), choose **New subscription**. Select a source and destination, set your filters and choose **Preview**.
@@ -90,6 +95,7 @@ Suppose **Upgrade planning** has received an announcement while **Release review
 | Locate saved data and manage database upgrades | [Storage](docs/storage.md) |
 | Explore the Rust modules and data flow | [Architecture](docs/architecture.md) |
 | Build, test and publish packages | [Build guide](docs/building.md) · [Checks](docs/building.md#check-changes) · [Release guide](docs/releasing.md) |
+| Review changes by version | [Changelog](CHANGELOG.md) |
 
 ## License
 

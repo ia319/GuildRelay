@@ -47,7 +47,7 @@ The [signing helper](../scripts/signing.py) uses temporary files and a temporary
 
 ## Publish a stable version
 
-1. Set `package.version` to the intended `MAJOR.MINOR.PATCH` value. Refresh the local package entry in `Cargo.lock` and review the diff. Check [third-party notices](building.md#third-party-notices) and confirm the intended signing settings.
+1. Set `package.version` to the intended `MAJOR.MINOR.PATCH` value. Refresh the local package entry in `Cargo.lock` and review the diff. Update the [changelog](../CHANGELOG.md) with user-visible changes and any upgrade instructions. Check [third-party notices](building.md#third-party-notices) and confirm the intended signing settings.
 2. Run the [repository checks](building.md#check-changes) and [build and verify the package](building.md#build-the-local-package). From the repository root, run `python -B scripts/release.py --tag v0.1.0 check-tag` with the intended tag. This checks the version locally without publishing.
 3. Merge the reviewed changes into `main`. Confirm that every native job passed for the commit you intend to release.
 4. Create and push a new tag such as `v0.1.0` on that commit. Pushing the tag starts publication. The workflow rejects a version mismatch or a commit outside the history of `main`.

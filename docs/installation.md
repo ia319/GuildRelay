@@ -1,10 +1,10 @@
 # Installation
 
-Use the desktop panel on its own or install GuildRelay in Codex. A prebuilt ZIP includes the executable, local marketplace and `$discord` skill. You can install it without Rust or Python.
+Use the desktop panel on its own or install GuildRelay in Codex. A prebuilt ZIP includes the executable, local marketplace, setup skill and `$discord` skill. You can install it without Rust or Python.
 
 ## Choose a package
 
-Open **Releases** in the GitHub repository. Under **Assets**, download the GuildRelay ZIP for your platform and the file with the same name plus `.sha256`. If no binary release is available, [build a local package](building.md#build-the-local-package).
+Open [GuildRelay releases](https://github.com/ia319/GuildRelay/releases) and review the [changelog](../CHANGELOG.md). Under **Assets**, download the ZIP for your platform and the file with the same name plus `.sha256`. If no binary release is available, [build a local package](building.md#build-the-local-package).
 
 | System | Intel or AMD 64-bit | ARM64 |
 |---|---|---|
@@ -42,10 +42,10 @@ Follow [Discord setup](discord.md#connect-a-bot) to connect a bot. For standalon
 
 ### Verify the build source
 
-Use the GitHub CLI from the download directory. Replace `FILE.zip`, both occurrences of `OWNER/REPO` and the example tag with the expected filename, trusted repository and release tag.
+Run the GitHub CLI from the download directory. Replace the example filename and tag with the package and version you selected. Keep the repository and workflow fixed to check that the official release workflow built the archive.
 
 ```sh
-gh attestation verify FILE.zip --repo OWNER/REPO --signer-workflow OWNER/REPO/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
+gh attestation verify GuildRelay-0.1.0-windows-x86_64.zip --repo ia319/GuildRelay --signer-workflow ia319/GuildRelay/.github/workflows/release.yml --source-ref refs/tags/v0.1.0
 ```
 
 ## Install the Codex plugin
@@ -82,7 +82,7 @@ You can finish after the connection check. Setup alone starts no listener. Local
 | Linux | Dependency resolution and notice generation for both CPU architectures. |
 | macOS | Dependency resolution and notice generation for both CPU architectures. |
 
-The platform table describes local checks. Native Linux and macOS desktop packages, Windows ARM64, certificate-backed signing and Apple notarization remain unverified locally. The offline checks did not exercise a real Discord account, installation in Codex desktop or live delivery to Codex.
+The table describes local checks. See [CI runs](https://github.com/ia319/GuildRelay/actions/workflows/ci.yml) for native build and package checks on all six targets. The offline checks do not exercise a real Discord account, installation in Codex desktop or live delivery to Codex. Check the release notes for signing and notarization status.
 
 ## Update GuildRelay
 
