@@ -114,7 +114,7 @@ impl Codex {
         let result = self.bridge.tool(
             "read_thread",
             json!({"threadId":self.thread,"hostId":"local",
-            "includeTurns":true,"turnLimit":1,"itemLimit":if receipt {16} else {1},
+            "includeTurns":true,"turnLimit":if receipt {2} else {1},"itemLimit":if receipt {16} else {1},
             "includeOutputs":receipt,"maxOutputCharsPerItem":if receipt {384} else {0}}),
         )?;
         if result["thread"]["id"] != self.thread || result["thread"]["hostId"] != "local" {
@@ -210,27 +210,82 @@ impl Receiver for Codex {
         if reply["threadId"] != self.thread {
             return Err(Failure::Uncertain);
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let info = self.inspect(true).map_err(|_| Failure::Uncertain)?;
-            if let Some(turn) = accepted_turn(
-                &info["turns"][0],
-                &self.bridge.caller,
-                &marker,
-                self.turn.as_deref(),
-            ) {
-                if action != Action::Steer && previous["id"] == turn {
-                    return Err(Failure::Uncertain);
-                }
-                self.turn = Some(turn.to_owned());
-                return Ok(turn.to_owned());
-            }
-            if Instant::now() >= deadline {
-                return Err(Failure::Uncertain);
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        let caller = self.bridge.caller.clone();
+        let owned = self.turn.clone();
+        let turn = confirm_insertion(
+            &caller,
+            &marker,
+            owned.as_deref(),
+            || self.inspect(true),
+            std::thread::sleep,
+        )?;
+        if action != Action::Steer && previous["id"] == turn {
+            return Err(Failure::Uncertain);
         }
+        self.turn = Some(turn.clone());
+        Ok(turn)
     }
+}
+
+// During a burst the app can expose a steering item only after the model
+// finishes that turn. Recheck the receipt, never repeat the send. Also cover
+// one subsequent turn so a newly active conversation cannot hide acceptance.
+fn confirm_insertion(
+    caller: &str,
+    marker: &str,
+    owned: Option<&str>,
+    mut inspect: impl FnMut() -> Result<Value, Failure>,
+    mut wait: impl FnMut(Duration),
+) -> Result<String, Failure> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut delay = Duration::from_millis(100);
+    while Instant::now() < deadline {
+        match inspect() {
+            Ok(info) => {
+                if let Some(id) = info["turns"].as_array().and_then(|turns| {
+                    turns
+                        .iter()
+                        .find_map(|turn| accepted_turn(turn, caller, marker, owned))
+                }) {
+                    return Ok(id.to_owned());
+                }
+            }
+            Err(Failure::Unavailable) => (),
+            Err(_) => return Err(Failure::Uncertain),
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        wait(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(500));
+    }
+    Err(Failure::Uncertain)
+}
+
+#[test]
+fn delayed_steering_confirmation_can_arrive_after_the_next_turn_starts() {
+    let mut reads = 0;
+    let mut waited = Duration::ZERO;
+    let id=confirm_insertion("source","attempt",Some("ours"),||{
+        reads+=1;
+        if reads==1{return Err(Failure::Unavailable);}
+        if reads<10{return Ok(json!({"turns":[{"id":"ours","items":[]}]}));}
+        Ok(json!({"turns":[{"id":"ours","items":[{"type":"functionCallOutput","name":"send_message_to_thread",
+            "output":{"text":"<codex_delegation>\n  <source_thread_id>source</source_thread_id>\n  <input>attempt\nbody"}}]},
+            {"id":"next","items":[]}]}))
+    },|t|waited+=t).unwrap();
+    assert_eq!(id, "ours");
+    assert!(waited > Duration::from_secs(2));
+    assert_eq!(
+        confirm_insertion(
+            "source",
+            "not delivered",
+            None,
+            || Err(Failure::Rejected),
+            |_| {}
+        ),
+        Err(Failure::Uncertain)
+    );
 }
 
 #[test]
