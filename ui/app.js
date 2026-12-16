@@ -157,6 +157,12 @@ function collect(sub) {
     node("p", "Existing records count toward the limit. Review pending messages before restarting delivery to " + sub.spec.conversation + "."), form);
 }
 
+function deliveryConsent(mode) {
+  return mode === "on_demand"
+    ? "Read on request. Messages stay local until requested."
+    : "Allow GuildRelay to wake this conversation and send Discord updates, including corrections during a turn. Verify that the destination is read-only, has networking disabled and uses restricted tools. Desktop tools cannot check these settings.";
+}
+
 function detail({ subscription: sub, pending, owned_here, pending_range, host }) {
   const panel = node("section", null, "surface stack");
   const delivery = sub.spec.config.delivery;

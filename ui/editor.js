@@ -18,7 +18,8 @@ async function reviewDraft({ draft, bot_id, user_id, temporary }) {
   if (!sheet.open || !decline.isConnected) return;
   const approve = button("Approve and save stopped", () => decide(true), "primary");
   show("Agent request", node("h3", "#" + source.name + " → " + spec.conversation),
-    node("p", "Review the exact destination, instructions, and rules. Approval allows this agent to start monitoring later."),
+    node("p", "Review the destination, instructions and rules. This agent can start monitoring later."),
+    node("p", deliveryConsent(spec.config.delivery.mode)),
     node("pre", JSON.stringify(spec, null, 2)), decline, approve);
 }
 
@@ -101,7 +102,7 @@ function edit(sub, draft) {
       }
     };
     destination = field(target, "Destination", "", { "": "Choose a conversation" });
-    const load = button("Find open conversations", async () => {
+    const load = button("Find recent conversations", async () => {
       const result = await request("targets");
       destination.replaceChildren(new Option("Choose a conversation", ""));
       for (const item of result.targets) {
@@ -128,7 +129,7 @@ function edit(sub, draft) {
     if (mode.disabled) mode.value = "on_demand";
     seconds.parentNode.hidden = mode.value !== "batch";
     hint.textContent = mode.value === "on_demand" ? "No automatic delivery to this conversation." :
-      "Automatic delivery requires a restricted, read-only " + host.name + " conversation. Edits and deletions take priority.";
+      "Choose a dedicated read-only " + host.name + " conversation with networking disabled.";
   }
   mode.onchange = syncMode;
   syncMode();
@@ -237,7 +238,7 @@ function edit(sub, draft) {
     actions.append(button("Back", () => show(title, form)),
       button("Save stopped", () => save(false)), button("Save and start", () => save(true), "primary"));
     show("Approve subscription", node("h3", "#" + checked.source.name + " → " + to),
-      node("p", "Share only authorized data. Review the task and access below. Starting here ties monitoring to this window."),
+      node("p", deliveryConsent(checked.spec.config.delivery.mode)),
       node("pre", JSON.stringify(checked.spec, null, 2)), actions);
     if (sub) actions.before(node("p", "Saving replaces these settings and clears the previous local message cache and pending work.", "blocked"));
   }, "primary");

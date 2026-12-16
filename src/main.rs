@@ -135,6 +135,11 @@ fn bind() -> Result<(), Box<dyn std::error::Error>> {
         "Discord {guild} / {:?} ({}) to conversation {conversation:?} using {:?}.",
         channel.name, channel.id, config.delivery.mode
     );
+    if config.delivery.mode != guild_relay::config::Mode::OnDemand {
+        eprintln!(
+            "Desktop delivery can wake this conversation and insert corrections. Verify read-only access, disabled networking and tool restrictions yourself. Desktop tools cannot check these settings."
+        );
+    }
     if ask(
         "Only share authorized data with a restricted analysis conversation. Type APPROVE to save.",
     )? != "APPROVE"

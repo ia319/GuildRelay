@@ -107,7 +107,7 @@ def local(page):
     page.click("text=New subscription")
     page.get_by_label("Or choose a server").select_option("1")
     page.get_by_label("Channel or public thread").select_option("3")
-    page.click("text=Find open conversations")
+    page.click("text=Find recent conversations")
     page.get_by_label("Destination").select_option("thread")
     page.click("text=Filters and threads")
     page.get_by_label("Exclude keywords").fill("draft\nprivate")

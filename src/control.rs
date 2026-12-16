@@ -339,7 +339,7 @@ pub fn request(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> 
         }
         _ => return Err(Error::Denied),
     };
-    Ok(json!({"subscription":runtime.control(&sub.id,sub.version,op)?}))
+    Ok(json!({"subscription":runtime.control_from(&sub.id,sub.version,op,scope)?}))
 }
 
 pub fn invoke(runtime: &mut Option<Runtime>, caller: &Caller, input: Value) -> Value {
@@ -600,11 +600,9 @@ mod tests {
         assert_eq!(lookup("codex")["receipts"], true);
         assert_eq!(lookup("codex")["steering"], true);
         assert_eq!(lookup("reader")["automatic"], false);
-        assert!(
-            profiles
-                .iter()
-                .all(|p| p["wake_up"] == false && p["native_queue"] == false)
-        );
+        assert_eq!(lookup("codex")["wake_up"], true);
+        assert_eq!(lookup("reader")["wake_up"], false);
+        assert!(profiles.iter().all(|p| p["native_queue"] == false));
     }
 
     #[test]

@@ -22,11 +22,16 @@ pub struct Session {
     pub receiver: Box<dyn Receiver>,
 }
 
-/// Host protocol boundary. Implementations must verify the target's execution
-/// restrictions and correlate each submission with the host's acceptance.
+/// Host protocol boundary. Attach only after local approval. Supply the
+/// request's host identity, or None for a locally launched session.
 pub trait Adapter {
     fn conversations(&self) -> Result<Vec<Conversation>, Failure>;
-    fn attach(&self, address: &str, owned_turn: Option<&str>) -> Result<Session, Failure>;
+    fn attach(
+        &self,
+        address: &str,
+        owned_turn: Option<&str>,
+        caller: Option<&str>,
+    ) -> Result<Session, Failure>;
 }
 
 /// Advertise supported operations without probing a daemon or starting a model.
@@ -63,7 +68,7 @@ impl Host {
                 steering: true,
                 receipts: true,
                 native_queue: false,
-                wake_up: false,
+                wake_up: true,
             },
             Self::Reader => Capabilities {
                 key: self.key(),
@@ -122,7 +127,7 @@ impl Host {
     }
 }
 
-/// Only a local user may enumerate loaded conversations. Reject an adapter
+/// Only a local user may enumerate recent conversations. Reject an adapter
 /// response that would address a different host than the one queried.
 pub fn conversations() -> Result<Vec<Conversation>, Failure> {
     let mut targets = Vec::new();
@@ -141,8 +146,8 @@ pub fn conversations() -> Result<Vec<Conversation>, Failure> {
     Ok(targets)
 }
 
-/// A shared MCP process must resolve each request independently. A reader
-/// remains pinned to its launcher even when its alias was rejected.
+/// Resolve each MCP request independently. A configured reader stays pinned
+/// to its launcher even if its alias was rejected.
 pub(crate) fn request_target(params: &serde_json::Value, launcher: Option<&str>) -> Option<String> {
     if std::env::var_os("GUILD_RELAY_READER").is_some() {
         return launcher
@@ -150,6 +155,17 @@ pub(crate) fn request_target(params: &serde_json::Value, launcher: Option<&str>)
             .map(str::to_owned);
     }
     codex::request_thread(params).map(str::to_owned)
+}
+
+#[cfg(all(
+    feature = "desktop",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+pub(crate) fn configure_child(command: &mut std::process::Command, caller: Option<&str>) {
+    codex::configure_child(
+        command,
+        caller.filter(|id| Host::resolve(id) == Ok(Host::Codex)),
+    );
 }
 
 /// Only the launcher supplies this identity. A configured reader takes
@@ -172,7 +188,10 @@ mod tests {
         assert_eq!(Host::resolve("reader:notes"), Ok(Host::Reader));
         assert!(Host::Reader.adapter().is_none());
         assert!(matches!(
-            Host::Codex.adapter().unwrap().attach("reader:notes", None),
+            Host::Codex
+                .adapter()
+                .unwrap()
+                .attach("reader:notes", None, None),
             Err(Failure::InvalidTarget)
         ));
         for invalid in [

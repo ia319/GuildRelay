@@ -27,6 +27,7 @@ pub struct Runtime {
     pub(crate) account: Account,
     pub(crate) temporary: bool,
     owner: String,
+    origins: HashMap<String, String>,
     guard: Option<tempfile::NamedTempFile>,
     stream: Option<Stream>,
     permissions: HashMap<Id, (Instant, Vec<Accessible>)>,
@@ -70,6 +71,7 @@ impl Runtime {
             temporary,
             catalog,
             owner: String::new(),
+            origins: HashMap::new(),
             guard: None,
             stream: None,
             permissions: HashMap::new(),
@@ -308,11 +310,24 @@ impl Runtime {
     }
 
     pub fn control(&mut self, id: &str, version: i64, op: Control) -> Result<Subscription> {
+        self.control_from(id, version, op, None)
+    }
+
+    pub(crate) fn control_from(
+        &mut self,
+        id: &str,
+        version: i64,
+        op: Control,
+        caller: Option<&str>,
+    ) -> Result<Subscription> {
         if matches!(
             op,
             Control::Start | Control::Resume | Control::Collect { .. }
         ) {
             let sub = self.catalog.get(id)?;
+            if caller.is_some_and(|id| id != sub.spec.conversation) {
+                return Err(Error::Denied);
+            }
             if version != sub.version {
                 return Err(Error::Conflict);
             }
@@ -334,7 +349,16 @@ impl Runtime {
                 self.guard = Some(file);
             }
         }
-        self.catalog.control(id, version, op, &self.owner)
+        let sub = self.catalog.control(id, version, op, &self.owner)?;
+        if sub.version != version {
+            self.origins.remove(id);
+            if sub.owner.as_ref() == Some(&self.owner)
+                && let Some(caller) = caller
+            {
+                self.origins.insert(id.to_owned(), caller.to_owned());
+            }
+        }
+        Ok(sub)
     }
 
     pub fn read(&mut self, sub: &Subscription) -> Result<Value> {
@@ -386,6 +410,7 @@ impl Runtime {
 
     pub fn stop(&mut self) {
         self.stream = None;
+        self.origins.clear();
         if self.guard.take().is_none() {
             return;
         }
@@ -420,6 +445,7 @@ impl Runtime {
         {
             self.stream = None;
             self.guard = None;
+            self.origins.clear();
             return Ok(());
         }
         if self.stream.is_none() {
@@ -432,13 +458,23 @@ impl Runtime {
                         ready: false,
                     })
                 }
-                Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+                Err(std::fs::TryLockError::WouldBlock) => (),
                 Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
-        self.drain_gateway(&mut subscriptions)?;
-        if Instant::now() >= self.next_delivery && self.stream.as_ref().is_some_and(|s| s.ready) {
-            self.next_delivery = Instant::now() + Duration::from_secs(2);
+        if self.stream.is_some() {
+            self.drain_gateway(&mut subscriptions)?;
+        }
+        // A process can own the shared Gateway without owning a subscription's
+        // desktop identity. Only its foreground owner may dispatch the inbox.
+        if Instant::now() >= self.next_delivery && self.stream.as_ref().is_none_or(|s| s.ready) {
+            subscriptions.retain(|s| s.owner.as_ref() == Some(&self.owner));
+            self.next_delivery = Instant::now()
+                + if self.stream.is_some() {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(400)
+                };
             self.schedule(&mut subscriptions, Self::flush)?;
         }
         Ok(())
@@ -595,13 +631,7 @@ impl Runtime {
                         if kind == "MESSAGE_DELETE_BULK" {
                             raw["ids"] = json!(ids);
                         }
-                        if let Err(e) =
-                            self.accept(&subscriptions[i], &kind, &raw, Account::bot_get)
-                        {
-                            self.suspend(&mut subscriptions[i], e)?;
-                        } else {
-                            self.catalog.enforce_capacity(&mut subscriptions[i])?;
-                        }
+                        self.route_dispatch(&mut subscriptions[i], &kind, &raw)?;
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -612,6 +642,35 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    fn route_dispatch(&mut self, sub: &mut Subscription, kind: &str, data: &Value) -> Result<()> {
+        // The foreground owner may claim and then acknowledge a batch while
+        // another process drains the Gateway. Retry only the same live grant.
+        for _ in 0..3 {
+            match self.accept(sub, kind, data, Account::bot_get) {
+                Ok(()) => return self.catalog.enforce_capacity(sub),
+                Err(Error::Conflict | Error::Storage(crate::storage::Error::StaleBinding)) => {
+                    let fresh = match self.catalog.get(&sub.id) {
+                        Err(Error::Denied) => return Ok(()),
+                        other => other?,
+                    };
+                    if fresh.version == sub.version
+                        || fresh.state != State::Listening
+                        || fresh.owner != sub.owner
+                        || fresh.spec != sub.spec
+                        || fresh.collection.is_some()
+                        || sub.collection.is_some()
+                    {
+                        return Ok(());
+                    }
+                    *sub = fresh;
+                }
+                Err(e) => return self.suspend(sub, e),
+            }
+        }
+        sub.gap = true;
+        self.catalog.save(sub)
     }
 
     /// Resolve metadata without fetching or replaying the first message body.
@@ -783,6 +842,11 @@ impl Runtime {
             events.into_iter().map(|e| (&binding, &sub.spec.config, e)),
             Some((&sub.id, sub.version)),
         )?;
+        if sub.spec.config.delivery.mode != Mode::OnDemand
+            && decisions.contains(&crate::inbox::Decision::Pending)
+        {
+            self.next_delivery = Instant::now();
+        }
         if decisions.contains(&crate::inbox::Decision::NeedSnapshot) {
             let id: Id = serde_json::from_value(data["id"].clone())?;
             self.validate_source(sub, channel, id)?;
@@ -831,19 +895,32 @@ impl Runtime {
         if entries.is_empty() {
             return Ok(());
         }
-        let mut session = adapter.attach(&sub.spec.conversation, sub.last_turn.as_deref())?;
-        let Some(mut batch) = delivery::prepare(
-            &sub.id,
-            &entries,
-            &sub.spec.config,
-            session.state,
-            now(),
-            &sub.spec.task,
-            false,
-        )?
-        else {
+        // Do not open desktop tools while a batch waits for its deadline.
+        let prepare = |state| {
+            delivery::prepare(
+                &sub.id,
+                &entries,
+                &sub.spec.config,
+                state,
+                now(),
+                &sub.spec.task,
+                false,
+            )
+        };
+        let Some(mut batch) = prepare(crate::inbox::HostState::Idle)? else {
             return Ok(());
         };
+        let mut session = adapter.attach(
+            &sub.spec.conversation,
+            sub.last_turn.as_deref(),
+            self.origins.get(&sub.id).map(String::as_str),
+        )?;
+        if session.state != crate::inbox::HostState::Idle {
+            let Some(ready) = prepare(session.state)? else {
+                return Ok(());
+            };
+            batch = ready;
+        }
         if sub.spec.config.attachments.mode == crate::config::AttachmentMode::Automatic {
             batch.include_files(&sub.spec, |file, revision, size, mime| {
                 if !sub.owner.as_deref().is_some_and(&mut alive) {
@@ -879,6 +956,10 @@ impl Runtime {
                 sub.in_flight = None;
                 sub.last_turn = Some(turn);
                 sub.last_delivery = Some(now());
+                self.catalog.save(sub)
+            }
+            Err(Failure::Busy) => {
+                sub.in_flight = None;
                 self.catalog.save(sub)
             }
             Err(failure) => {
@@ -1109,6 +1190,7 @@ mod tests {
                 &self,
                 address: &str,
                 owned: Option<&str>,
+                _caller: Option<&str>,
             ) -> std::result::Result<Session, Failure> {
                 assert_eq!(address, "analysis");
                 assert_eq!(owned, None);
@@ -1605,6 +1687,26 @@ mod tests {
         runtime
             .accept(&live, "MESSAGE_CREATE", &event, Account::bot_get)
             .unwrap();
+        let mut old = live.clone();
+        let mut live = live;
+        live.last_turn = Some("confirmed-turn".into());
+        runtime.catalog.save(&mut live).unwrap();
+        runtime.next_delivery = Instant::now() + Duration::from_secs(10);
+        let mut edited = event.clone();
+        edited["content"] = json!("corrected");
+        edited["edited_timestamp"] = json!("2026-01-01T00:00:01Z");
+        runtime
+            .route_dispatch(&mut old, "MESSAGE_UPDATE", &edited)
+            .unwrap();
+        assert_eq!(old.version, live.version);
+        assert!(runtime.next_delivery <= Instant::now());
+        assert_eq!(
+            runtime.catalog.pending(&sub).unwrap()[0]
+                .pending()
+                .unwrap()
+                .revision,
+            2
+        );
         let mut filtered = live.clone();
         filtered.spec.config.filter.include_keywords = vec!["visible".into()];
         let mut excluded = event.clone();
@@ -1643,6 +1745,19 @@ mod tests {
             runtime.accept(&live, "MESSAGE_DELETE", &event, Account::bot_get),
             Err(Error::Conflict)
         ));
+        let mut paused = live.clone();
+        runtime
+            .route_dispatch(&mut paused, "MESSAGE_DELETE", &event)
+            .unwrap();
+        assert_eq!(
+            runtime
+                .catalog
+                .store
+                .pending(&sub.binding(), 10)
+                .unwrap()
+                .len(),
+            1
+        );
         let deletion = live
             .source()
             .observations(

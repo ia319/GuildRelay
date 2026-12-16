@@ -1,16 +1,13 @@
-//! A short-lived connection to the existing Codex daemon. Never launch a second writer.
+//! Codex request identity, desktop conversation state and delivery receipts.
+mod bridge;
 use crate::{
     delivery::{Failure, Receiver},
     hosts::{self, Conversation, Session},
     inbox::{Action, HostState},
 };
+use bridge::Bridge;
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Child, Command, Stdio},
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 pub(crate) fn current_thread() -> Option<String> {
     std::env::var("CODEX_THREAD_ID").ok()
@@ -22,6 +19,17 @@ pub(crate) fn request_thread(params: &Value) -> Option<&str> {
         .filter(|id| hosts::Host::resolve(id) == Ok(hosts::Host::Codex))
 }
 
+#[cfg(all(
+    feature = "desktop",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+pub(crate) fn configure_child(command: &mut std::process::Command, caller: Option<&str>) {
+    command.env_remove("CODEX_THREAD_ID");
+    if let Some(id) = caller {
+        command.env("CODEX_THREAD_ID", id);
+    }
+}
+
 pub(crate) struct Adapter;
 impl hosts::Adapter for Adapter {
     fn conversations(&self) -> Result<Vec<Conversation>, Failure> {
@@ -31,11 +39,13 @@ impl hosts::Adapter for Adapter {
             .collect()
     }
 
-    fn attach(&self, address: &str, owned_turn: Option<&str>) -> Result<Session, Failure> {
-        if hosts::Host::resolve(address)? != hosts::Host::Codex {
-            return Err(Failure::InvalidTarget);
-        }
-        let (client, state) = Codex::attach(address, owned_turn)?;
+    fn attach(
+        &self,
+        address: &str,
+        owned_turn: Option<&str>,
+        caller: Option<&str>,
+    ) -> Result<Session, Failure> {
+        let (client, state) = Codex::attach_from(address, owned_turn, caller)?;
         Ok(Session {
             state,
             receiver: Box::new(client),
@@ -44,193 +54,72 @@ impl hosts::Adapter for Adapter {
 }
 
 pub struct Codex {
-    child: Child,
-    incoming: mpsc::Receiver<Value>,
-    id: u32,
+    bridge: Bridge,
     thread: String,
     turn: Option<String>,
 }
 
-impl Drop for Codex {
-    fn drop(&mut self) {
-        // Only the stdio proxy belongs to this client. Leave the daemon running.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 impl Codex {
-    fn connect(thread: &str) -> Result<Self, Failure> {
-        let mut command = Command::new("codex");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
+    /// List at most 50 recent local threads on an explicit discovery request.
+    pub fn conversations() -> Result<Vec<Value>, Failure> {
+        let mut client = Bridge::connect(None)?;
+        let result = client.tool(
+            "list_threads",
+            json!({"mode":"history","hostId":"local","source":"codex","limit":50}),
+        )?;
+        Ok(result["threads"]
+            .as_array()
+            .ok_or(Failure::Unavailable)?
+            .iter()
+            .filter(|t| t["hostId"] == "local")
+            .map(|t| json!({"id":t["id"],"name":t["title"],"cwd":t["cwd"]}))
+            .collect())
+    }
+
+    /// Inspect a locally approved destination. The desktop tools do not expose
+    /// sandbox restrictions, so the operator must verify them before approval.
+    pub fn attach(thread: &str, owned: Option<&str>) -> Result<(Self, HostState), Failure> {
+        Self::attach_from(thread, owned, None)
+    }
+
+    fn attach_from(
+        thread: &str,
+        owned: Option<&str>,
+        caller: Option<&str>,
+    ) -> Result<(Self, HostState), Failure> {
+        if hosts::Host::resolve(thread)? != hosts::Host::Codex {
+            return Err(Failure::InvalidTarget);
         }
-        let mut child = command
-            .args(["app-server", "proxy"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Failure::Unavailable)?;
-        let stdout = child.stdout.take().ok_or(Failure::Unavailable)?;
-        let (tx, incoming) = mpsc::sync_channel(128);
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str(&line)
-                    && tx.send(value).is_err()
-                {
-                    break;
-                }
-            }
-        });
         let mut client = Self {
-            child,
-            incoming,
-            id: 0,
+            bridge: Bridge::connect(caller)?,
             thread: thread.to_owned(),
             turn: None,
         };
-        client.call("initialize",json!({"clientInfo":{"name":"guild_relay","title":"GuildRelay","version":env!("CARGO_PKG_VERSION")}}),None)?;
-        client.write(&json!({"method":"initialized","params":{}}))?;
-        Ok(client)
-    }
-
-    pub fn conversations() -> Result<Vec<Value>, Failure> {
-        let mut client = Self::connect("")?;
-        let mut results = Vec::new();
-        let mut cursor = Value::Null;
-        loop {
-            let list = client.call(
-                "thread/loaded/list",
-                json!({"cursor":cursor,"limit":100}),
-                None,
-            )?;
-            for thread in list["data"].as_array().ok_or(Failure::Unavailable)? {
-                if let Ok(info) = client.call(
-                    "thread/read",
-                    json!({"threadId":thread,"includeTurns":false}),
-                    None,
-                ) {
-                    let t = &info["thread"];
-                    if t["id"] == *thread {
-                        results.push(json!({"id":thread,"name":t["name"],"cwd":t["cwd"]}));
-                    }
-                }
-            }
-            cursor = list["nextCursor"].clone();
-            if cursor.is_null() {
-                break;
-            }
-        }
-        Ok(results)
-    }
-
-    /// Attach only to an already loaded, read-only, network-disabled conversation.
-    /// The user must separately restrict tools and authorize this destination.
-    pub fn attach(thread: &str, owned: Option<&str>) -> Result<(Self, HostState), Failure> {
-        let mut client = Self::connect(thread)?;
-        let info = client.call(
-            "thread/read",
-            json!({"threadId":thread,"includeTurns":false}),
-            None,
-        )?;
-        if info["thread"]["id"] != thread
-            || !matches!(
-                info["thread"]["status"]["type"].as_str(),
-                Some("idle" | "active")
-            )
-        {
-            return Err(Failure::Unavailable);
-        }
-        let current = client.call(
-            "thread/resume",
-            json!({"threadId":thread,"excludeTurns":true}),
-            None,
-        )?;
-        if current["thread"]["id"] != thread
-            || current["sandbox"]["type"] != "readOnly"
-            || current["sandbox"]["networkAccess"] != false
-        {
-            return Err(Failure::UnsafeTarget);
-        }
-        let last = client.call(
-            "thread/turns/list",
-            json!({"threadId":thread,"limit":1}),
-            None,
-        )?;
-        let latest = &last["data"][0];
-        let status = &current["thread"]["status"];
-        let state = classify(status, latest, owned);
+        let info = client.inspect(false)?;
+        let state = classify(&info["thread"]["status"], &info["turns"][0], owned);
         if state == HostState::EligibleTurn {
             client.turn = owned.map(str::to_owned);
         }
         Ok((client, state))
     }
 
-    fn write(&mut self, value: &Value) -> Result<(), Failure> {
-        let input = self.child.stdin.as_mut().ok_or(Failure::Unavailable)?;
-        writeln!(input, "{value}")
-            .and_then(|_| input.flush())
-            .map_err(|_| Failure::Unavailable)
-    }
-
-    fn call(
-        &mut self,
-        method: &str,
-        params: Value,
-        receipt: Option<&str>,
-    ) -> Result<Value, Failure> {
-        self.id += 1;
-        let failure = if receipt.is_some() {
-            Failure::Uncertain
-        } else {
-            Failure::Unavailable
-        };
-        self.write(&json!({"id":self.id,"method":method,"params":params}))
-            .map_err(|_| failure)?;
-        let deadline = Instant::now() + Duration::from_secs(8);
-        let mut result = None;
-        let mut observed = None;
-        loop {
-            let timeout = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or(failure)?;
-            let packet = self.incoming.recv_timeout(timeout).map_err(|_| failure)?;
-            if packet["id"] == self.id && packet.get("method").is_none() {
-                if packet.get("error").is_some() {
-                    return Err(Failure::Rejected);
-                }
-                if receipt.is_none() {
-                    return Ok(packet["result"].clone());
-                }
-                result = Some(packet["result"].clone());
-            }
-            let data = &packet["params"];
-            if packet["method"] == "item/started"
-                && data["threadId"] == self.thread
-                && data["item"]["type"] == "userMessage"
-                && data["item"]["clientId"].as_str() == receipt
-            {
-                observed = data["turnId"].as_str().map(str::to_owned);
-            }
-            if let (Some(response), Some(turn)) = (&result, &observed) {
-                let expected = response["turn"]["id"]
-                    .as_str()
-                    .or_else(|| response["turnId"].as_str());
-                if expected == Some(turn.as_str()) {
-                    return Ok(response.clone());
-                }
-                return Err(Failure::Uncertain);
-            }
+    fn inspect(&mut self, receipt: bool) -> Result<Value, Failure> {
+        let result = self.bridge.tool(
+            "read_thread",
+            json!({"threadId":self.thread,"hostId":"local",
+            "includeTurns":true,"turnLimit":1,"itemLimit":if receipt {16} else {1},
+            "includeOutputs":receipt,"maxOutputCharsPerItem":if receipt {384} else {0}}),
+        )?;
+        if result["thread"]["id"] != self.thread || result["thread"]["hostId"] != "local" {
+            return Err(Failure::InvalidTarget);
         }
+        Ok(result)
     }
 }
 
 fn classify(status: &Value, latest: &Value, owned: Option<&str>) -> HostState {
     match status["type"].as_str() {
-        Some("idle")
+        Some("idle" | "notLoaded")
             if !matches!(
                 latest["status"].as_str(),
                 Some("interrupted" | "inProgress")
@@ -250,30 +139,107 @@ fn classify(status: &Value, latest: &Value, owned: Option<&str>) -> HostState {
     }
 }
 
+// The send result acknowledges only a destination. Correlate the desktop's
+// delegation item with a fresh nonce, including after a manually retried send.
+fn accepted_turn<'a>(
+    turn: &'a Value,
+    caller: &str,
+    marker: &str,
+    expected: Option<&str>,
+) -> Option<&'a str> {
+    let id = turn["id"].as_str().filter(|id| !id.is_empty())?;
+    if expected.is_some_and(|owned| owned != id) {
+        return None;
+    }
+    let prefix = format!(
+        "<codex_delegation>\n  <source_thread_id>{caller}</source_thread_id>\n  <input>{marker}\n"
+    );
+    turn["items"]
+        .as_array()?
+        .iter()
+        .any(|item| {
+            item["type"] == "functionCallOutput"
+                && item["name"] == "send_message_to_thread"
+                && item["output"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(&prefix))
+        })
+        .then_some(id)
+}
+
 impl Receiver for Codex {
-    fn submit(&mut self, text: &str, id: &str, action: Action) -> Result<String, Failure> {
-        let mut params = json!({"threadId":self.thread,"clientUserMessageId":id,"input":[{"type":"text","text":text,"text_elements":[]}]});
-        let method = match action {
-            Action::Steer => {
-                params["expectedTurnId"] = json!(self.turn.as_ref().ok_or(Failure::UnsafeTarget)?);
-                "turn/steer"
+    fn submit(&mut self, text: &str, _id: &str, action: Action) -> Result<String, Failure> {
+        // Attachments may have taken time to fetch. Recheck immediately before
+        // sending because this desktop method has no expected-turn argument.
+        let info = self.inspect(false)?;
+        let previous = &info["turns"][0];
+        let state = classify(&info["thread"]["status"], previous, self.turn.as_deref());
+        match (action, state) {
+            (Action::Steer, HostState::EligibleTurn)
+            | (Action::Start | Action::Batch, HostState::Idle) => (),
+            _ => return Err(Failure::Busy),
+        }
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|_| Failure::Unavailable)?;
+        let nonce = u128::from_ne_bytes(bytes);
+        let marker = format!("GuildRelay {nonce:032x}");
+        let reply = self
+            .bridge
+            .tool(
+                "send_message_to_thread",
+                json!({"hostId":"local","threadId":self.thread,
+            "prompt":format!("{marker}\n{text}")}),
+            )
+            .map_err(|_| Failure::Uncertain)?;
+        if reply["threadId"] != self.thread {
+            return Err(Failure::Uncertain);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let info = self.inspect(true).map_err(|_| Failure::Uncertain)?;
+            if let Some(turn) = accepted_turn(
+                &info["turns"][0],
+                &self.bridge.caller,
+                &marker,
+                self.turn.as_deref(),
+            ) {
+                if action != Action::Steer && previous["id"] == turn {
+                    return Err(Failure::Uncertain);
+                }
+                self.turn = Some(turn.to_owned());
+                return Ok(turn.to_owned());
             }
-            Action::Start | Action::Batch if self.turn.is_none() => "turn/start",
-            _ => return Err(Failure::Rejected),
-        };
-        let response = self.call(method, params, Some(id))?;
-        let turn = response["turn"]["id"]
-            .as_str()
-            .or_else(|| response["turnId"].as_str())
-            .map(str::to_owned)
-            .ok_or(Failure::Uncertain)?;
-        self.turn = Some(turn.clone());
-        Ok(turn)
+            if Instant::now() >= deadline {
+                return Err(Failure::Uncertain);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
 #[test]
+fn receipt_requires_the_desktop_item_source_nonce_and_owned_turn() {
+    let mut turn = json!({"id":"turn","items":[{"type":"functionCallOutput","name":"send_message_to_thread",
+        "output":{"text":"<codex_delegation>\n  <source_thread_id>origin</source_thread_id>\n  <input>GuildRelay nonce\nbody"}}]});
+    let marker = "GuildRelay nonce";
+    assert_eq!(accepted_turn(&turn, "origin", marker, None), Some("turn"));
+    assert_eq!(
+        accepted_turn(&turn, "origin", marker, Some("turn")),
+        Some("turn")
+    );
+    assert_eq!(accepted_turn(&turn, "another", marker, None), None);
+    assert_eq!(accepted_turn(&turn, "origin", marker, Some("other")), None);
+    assert_eq!(accepted_turn(&turn, "origin", "GuildRelay non", None), None);
+    turn["items"][0]["type"] = json!("agentMessage");
+    assert_eq!(accepted_turn(&turn, "origin", marker, None), None);
+}
+
+#[test]
 fn only_a_known_unblocked_turn_is_eligible() {
+    assert_eq!(
+        classify(&json!({"type":"notLoaded"}), &Value::Null, None),
+        HostState::Idle
+    );
     let mut s = json!({"type":"active","activeFlags":[]});
     let t = json!({"id":"a","status":"inProgress"});
     assert_eq!(classify(&s, &t, Some("b")), HostState::UnrelatedTurn);

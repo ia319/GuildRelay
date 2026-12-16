@@ -200,7 +200,7 @@ impl Panel {
             any(windows, target_os = "macos", target_os = "linux"),
             feature = "desktop"
         ))]
-        if !headless && let Ok(state) = self.launch() {
+        if !headless && let Ok(state) = self.launch(target) {
             return json!({"status":"ok","view":"local","window":state,"schema_version":"1.0"});
         }
         json!({"status":"needs_user_action","schema_version":"1.0",
@@ -212,7 +212,7 @@ impl Panel {
         any(windows, target_os = "macos", target_os = "linux"),
         feature = "desktop"
     ))]
-    fn launch(&mut self) -> std::io::Result<&'static str> {
+    fn launch(&mut self, caller: Option<&str>) -> std::io::Result<&'static str> {
         use std::{
             io::{BufRead, BufReader, Write},
             process::{Command, Stdio},
@@ -223,6 +223,7 @@ impl Panel {
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         if !existing {
             let mut command = Command::new(std::env::current_exe()?);
+            crate::hosts::configure_child(&mut command, caller);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
