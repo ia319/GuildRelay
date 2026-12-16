@@ -390,6 +390,43 @@ fn tool_reply(id: &Value, mut value: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":{"isError":value["status"]=="error","content":[{"type":"text","text":value.to_string()}],"structuredContent":value}})
 }
 
+/// Resolve the same offline proposal for preview and approval. Neither path
+/// may grant access just because the caller supplied a subscription ID.
+fn proposed_subscription(mut input: Value, caller: &str) -> Result<Spec> {
+    let fields = input.as_object_mut().ok_or(Error::Invalid)?;
+    fields.remove("op");
+    if fields.len() != 1 {
+        return Err(Error::Invalid);
+    }
+    let mut spec: Spec = if let Some(link) = fields.remove("link") {
+        let (guild, channel, message) =
+            crate::history::discord_link(link.as_str().ok_or(Error::Invalid)?)?;
+        let mut config: crate::config::Config = serde_json::from_value(json!({"version":1}))?;
+        config.delivery.mode = Host::resolve(caller)?.default_mode();
+        Spec {
+            guild,
+            channel,
+            config,
+            task: String::new(),
+            conversation: caller.to_owned(),
+            selection: crate::routing::Selection {
+                message,
+                ..Default::default()
+            },
+        }
+    } else {
+        serde_json::from_value(fields.remove("spec").ok_or(Error::Invalid)?)?
+    };
+    if spec.conversation == "current" {
+        spec.conversation = caller.to_owned();
+    }
+    if spec.conversation != caller {
+        return Err(Error::Denied);
+    }
+    spec.validate()?;
+    Ok(spec)
+}
+
 /// One stdio session can have one interactive host request outstanding.
 #[derive(Default)]
 pub struct McpSession {
@@ -401,12 +438,7 @@ pub struct McpSession {
 }
 
 impl McpSession {
-    fn agent_call(
-        &mut self,
-        runtime: &mut Option<Runtime>,
-        caller: &Caller,
-        mut args: Value,
-    ) -> Value {
+    fn agent_call(&mut self, runtime: &mut Option<Runtime>, caller: &Caller, args: Value) -> Value {
         let failure =
             |e: Error| json!({"schema_version":"1.0","status":"error","reason":e.to_string()});
         let target = caller.scope().ok().flatten();
@@ -416,40 +448,13 @@ impl McpSession {
         if matches!(args["op"].as_str(), Some("apply" | "preview"))
             && let Some(target) = target
         {
-            if let Some(link) = args.get("link") {
-                if args.get("spec").is_some() {
-                    return failure(Error::Invalid);
-                }
-                let Ok((guild, channel, message)) =
-                    crate::history::discord_link(link.as_str().unwrap_or(""))
-                else {
-                    return failure(Error::Invalid);
-                };
-                let mode = match Host::resolve(target) {
-                    Ok(host) => host.default_mode(),
-                    Err(e) => return failure(e.into()),
-                };
-                args["spec"] = json!({"guild":guild,"channel":channel,"selection":{"message":message},
-                    "conversation":target,"config":{"version":1,"delivery":{"mode":mode}}});
-            } else if args["spec"]["conversation"] == "current" {
-                args["spec"]["conversation"] = json!(target);
-            }
-            let Ok(request) = serde_json::from_value::<Request>(args.clone()) else {
-                return failure(Error::Invalid);
+            let preview = args["op"] == "preview";
+            return match proposed_subscription(args, target) {
+                Ok(spec) if preview => json!({"status":"preview","schema_version":"1.0",
+                    "spec":spec,"access_checked":false}),
+                Ok(_) => handoff("grant_required", "request_host_approval"),
+                Err(e) => failure(e),
             };
-            let Some(spec) = request.spec else {
-                return failure(Error::Invalid);
-            };
-            if spec.conversation != target || request.id.is_some() || request.version.is_some() {
-                return failure(Error::Denied);
-            }
-            if request.op == "preview" {
-                if let Err(e) = spec.validate() {
-                    return failure(e);
-                }
-                return json!({"status":"preview","schema_version":"1.0","spec":spec,"access_checked":false});
-            }
-            return handoff("grant_required", "request_host_approval");
         }
         invoke(runtime, caller, args)
     }
@@ -459,7 +464,7 @@ impl McpSession {
         runtime: &mut Option<Runtime>,
         caller: &Caller,
         id: &Value,
-        mut args: Value,
+        args: Value,
     ) -> Result<Value> {
         let Some(address) = caller.scope()? else {
             return Err(Error::Denied);
@@ -474,25 +479,15 @@ impl McpSession {
                 handoff("host_approval_unavailable", "use_a_form_capable_host"),
             ));
         }
-        if args["op"] == "apply" {
-            let start = args
-                .as_object_mut()
-                .ok_or(Error::Invalid)?
-                .remove("start")
-                .unwrap_or(json!(false));
-            args["op"] = json!("preview");
-            let preview = self.agent_call(runtime, caller, args);
-            if preview["status"] != "preview" {
-                return Ok(tool_reply(id, preview));
-            }
-            args = json!({"op":"apply","spec":preview["spec"],"start":start});
-        }
         let status = request(runtime, caller, json!({"op":"status"}))?;
         let Some(rt) = runtime.as_ref() else {
             return Ok(tool_reply(id, status));
         };
         let (pending, message) = Approval::prepare(rt, id, address, args)?;
-        let mut form = host.approval_form(&pending.id, &message)?;
+        let mut form = json!({"jsonrpc":"2.0","id":pending.id,"method":"elicitation/create","params":{
+            "mode":"form","message":message,
+            "requestedSchema":{"type":"object","properties":{"allow":{"type":"boolean","title":"Allow this exact request"}},"required":["allow"]}
+        }});
         if !self.explicit_form_mode {
             form["params"]
                 .as_object_mut()
@@ -772,6 +767,21 @@ mod tests {
             "analysis"
         );
         assert!(runtime.is_none());
+    }
+
+    #[test]
+    fn proposals_reject_mixed_inputs_and_unreviewed_options() {
+        let link = "https://discord.com/channels/1/2";
+        for extra in [
+            json!({"spec":{}}),
+            json!({"id":"other"}),
+            json!({"start":true}),
+            json!({"mode":"immediate"}),
+        ] {
+            let mut input = extra;
+            input["link"] = json!(link);
+            assert!(proposed_subscription(input, "a").is_err());
+        }
     }
 
     #[test]

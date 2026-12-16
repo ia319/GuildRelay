@@ -38,13 +38,6 @@ pub(crate) fn configure_child(command: &mut std::process::Command, caller: Optio
     }
 }
 
-pub(crate) fn approval_form(id: &str, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{
-        "mode":"form","message":message,
-        "requestedSchema":{"type":"object","properties":{"allow":{"type":"boolean","title":"Allow this exact request"}},"required":["allow"]}
-    }})
-}
-
 pub(crate) struct Adapter;
 impl hosts::Adapter for Adapter {
     fn conversations(&self) -> Result<Vec<Conversation>, Failure> {

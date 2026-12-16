@@ -60,17 +60,6 @@ pub enum Host {
 impl Host {
     pub const ALL: [Self; 2] = [Self::Codex, Self::Reader];
 
-    pub(crate) fn approval_form(
-        self,
-        id: &str,
-        message: &str,
-    ) -> Result<serde_json::Value, Failure> {
-        match self {
-            Self::Codex => Ok(codex::approval_form(id, message)),
-            Self::Reader => Err(Failure::InvalidTarget),
-        }
-    }
-
     pub fn capabilities(self) -> Capabilities {
         match self {
             Self::Codex => Capabilities {

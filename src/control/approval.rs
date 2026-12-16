@@ -84,21 +84,14 @@ impl Approval {
                 change.start,
                 description,
             )
-        } else {
+        } else if op == Some(json!("apply")) {
             let start = args
                 .as_object_mut()
                 .and_then(|a| a.remove("start"))
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or(false);
-            if args.as_object().is_none_or(|a| a.len() != 1) {
-                return Err(Error::Invalid);
-            }
-            let spec: Spec = serde_json::from_value(args["spec"].take())?;
-            if spec.conversation != caller {
-                return Err(Error::Denied);
-            }
-            spec.validate()?;
+            let spec = super::proposed_subscription(args, caller)?;
             let details = serde_json::to_string(&spec)?;
             if details.len() > 65536 {
                 return Err(Error::Invalid);
@@ -110,6 +103,8 @@ impl Approval {
                 json!(caller)
             );
             (Intent::Create(Box::new(spec)), start, description)
+        } else {
+            return Err(Error::Invalid);
         };
         let action = if start {
             "Save and start monitoring now"
