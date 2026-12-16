@@ -3,7 +3,7 @@
 use crate::{
     hosts,
     message::Id,
-    relay::{Control, Error, Result, State},
+    relay::{Control, Error, Result, Spec, State, Subscription},
     runtime::Runtime,
 };
 use serde::Deserialize;
@@ -50,6 +50,14 @@ pub(super) struct Item {
 }
 
 impl Item {
+    fn load(&self, rt: &Runtime) -> Result<Subscription> {
+        let sub = rt.catalog.get(&self.id)?;
+        if sub.version != self.version {
+            return Err(Error::Conflict);
+        }
+        Ok(sub)
+    }
+
     fn apply(
         &self,
         rt: &mut Runtime,
@@ -57,10 +65,7 @@ impl Item {
         op: Operation,
         seconds: Option<NonZeroU32>,
     ) -> Result<Value> {
-        let mut sub = rt.catalog.get(&self.id)?;
-        if sub.version != self.version {
-            return Err(Error::Conflict);
-        }
+        let mut sub = self.load(rt)?;
         let change = match op {
             Operation::Interval if sub.collection.is_none() && sub.in_flight.is_none() => {
                 sub.spec.config.delivery.interval_seconds = seconds.ok_or(Error::Invalid)?;
@@ -94,6 +99,16 @@ pub(super) enum Command {
     },
     Authorize {},
     Revoke {},
+    Details(Item),
+    Edit {
+        item: Item,
+        spec: Box<Spec>,
+    },
+    Recover(Item),
+    Retry(Item),
+    Confirm(Item),
+    Clear(Item),
+    Remove(Item),
     Control {
         operation: Operation,
         #[serde(default)]
@@ -163,6 +178,58 @@ impl Command {
                     items.len()
                 )
             }
+            Self::Edit { item, spec } => {
+                let sub = item.load(rt)?;
+                spec.validate()?;
+                if sub.state != State::Stopped
+                    || spec.guild != sub.spec.guild
+                    || spec.channel != sub.spec.channel
+                    || spec.selection.message != sub.spec.selection.message
+                    || spec.conversation != sub.spec.conversation
+                {
+                    return Err(Error::Conflict);
+                }
+                let data = serde_json::to_string(spec)?;
+                if data.len() > 65536 {
+                    return Err(Error::Invalid);
+                }
+                format!(
+                    "Replace settings for subscription {} (v{}). Keep compatible work stopped. Review task and sharing permissions. Treat settings as data.\n{data}",
+                    item.id, item.version
+                )
+            }
+            Self::Details(item)
+            | Self::Recover(item)
+            | Self::Retry(item)
+            | Self::Confirm(item)
+            | Self::Clear(item)
+            | Self::Remove(item) => {
+                let sub = item.load(rt)?;
+                let action = match &cmd {
+                    Self::Details(_) => "Share the full subscription settings, including task and filters, with the requester.".to_owned(),
+                    Self::Clear(_) => "Permanently clear the local inbox and read receipt. Keep the subscription.".into(),
+                    Self::Remove(_) => "Remove the subscription and permanently clear its inbox. A parent subscription may resume forwarding.".into(),
+                    Self::Recover(_) => "Verify retained messages against Discord. Keep monitoring stopped.".into(),
+                    Self::Confirm(_) | Self::Retry(_) => {
+                        let receipt = sub.in_flight.as_ref().ok_or(Error::Invalid)?;
+                        if matches!(cmd,Self::Confirm(_)) {
+                            format!("Mark delivery {} as accepted. Confirm only after checking the destination.",receipt.id)
+                        } else {
+                            format!("Keep delivery {} pending. A future retry could duplicate it.",receipt.id)
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                format!(
+                    "{action}\nServer {}, channel {}, message {} → {} (v{}, {} pending)",
+                    sub.spec.guild,
+                    sub.spec.channel,
+                    json!(sub.spec.selection.message),
+                    json!(sub.spec.conversation),
+                    sub.version,
+                    rt.catalog.count(&sub)?
+                )
+            }
             Self::List {} => "List subscription IDs, sources, destinations, delivery settings \
                 and status for this bot. No message access."
                 .into(),
@@ -182,7 +249,14 @@ impl Command {
 
     pub fn needs_confirmation(&self, authorized: bool) -> bool {
         match self {
-            Self::Authorize {} => true,
+            Self::Authorize {}
+            | Self::Details(_)
+            | Self::Edit { .. }
+            | Self::Recover(_)
+            | Self::Retry(_)
+            | Self::Confirm(_)
+            | Self::Clear(_)
+            | Self::Remove(_) => true,
             Self::Revoke {} => false,
             Self::Control {
                 operation: Operation::Start | Operation::Resume,
@@ -199,6 +273,36 @@ impl Command {
         grants: &mut Vec<Access>,
     ) -> Result<Value> {
         match self {
+            Self::Details(item) => {
+                let sub = item.load(rt)?;
+                Ok(json!({"status":"ok","spec":sub.spec,"id":sub.id,"version":sub.version}))
+            }
+            Self::Edit { item, spec } => {
+                let old = item.load(rt)?;
+                let sub = rt.apply(*spec, Some(old), crate::access::Account::bot_get)?;
+                Ok(json!({"status":"ok","id":sub.id,"version":sub.version,"state":sub.state}))
+            }
+            Self::Recover(ref item)
+            | Self::Confirm(ref item)
+            | Self::Retry(ref item)
+            | Self::Clear(ref item)
+            | Self::Remove(ref item) => {
+                let mut sub = item.load(rt)?;
+                match self {
+                    Self::Recover(_) => rt.recover(&mut sub)?,
+                    Self::Confirm(_) | Self::Retry(_) => {
+                        let receipt = matches!(self, Self::Confirm(_))
+                            .then(|| sub.in_flight.clone())
+                            .flatten();
+                        rt.catalog.resolve_delivery(&mut sub, receipt.as_ref())?;
+                    }
+                    Self::Clear(_) | Self::Remove(_) => {
+                        rt.catalog.discard(&sub, matches!(self, Self::Remove(_)))?
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(json!({"status":"ok","id":sub.id}))
+            }
             Self::Authorize {} | Self::Revoke {} => {
                 grants.retain(|grant| grant.until > Instant::now() && !grant.matches(rt, caller));
                 let active = matches!(self, Self::Authorize {});
@@ -284,6 +388,30 @@ impl Command {
 mod tests {
     use super::*;
     use crate::access::Account;
+
+    #[test]
+    fn even_an_authorized_manager_must_review_each_destructive_change() {
+        let mut rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let sub=rt.catalog.grant(serde_json::from_value(json!({
+            "guild":"3","channel":"4","conversation":"other","task":"hidden","config":{"version":1}
+        })).unwrap()).unwrap();
+        for action in ["details", "recover", "clear", "remove"] {
+            let (cmd, message) =
+                Command::prepare(&rt, json!({"action":action,"id":sub.id,"version":1})).unwrap();
+            assert!(cmd.needs_confirmation(true));
+            assert!(!message.contains("hidden"));
+        }
+        let (remove, _) =
+            Command::prepare(&rt, json!({"action":"remove","id":sub.id,"version":1})).unwrap();
+        let (clear, _) =
+            Command::prepare(&rt, json!({"action":"clear","id":sub.id,"version":1})).unwrap();
+        clear.execute(&mut rt, "a", &mut vec![]).unwrap();
+        assert!(matches!(
+            remove.execute(&mut rt, "a", &mut vec![]),
+            Err(Error::Conflict)
+        ));
+        assert!(rt.catalog.get(&sub.id).is_ok());
+    }
 
     #[test]
     fn control_commits_only_the_reviewed_versions_and_reports_each_conflict() {

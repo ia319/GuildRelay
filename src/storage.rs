@@ -202,21 +202,31 @@ impl Store {
         key: MessageKey,
         revision: u64,
     ) -> Result<bool, Error> {
-        binding.check(key)?;
-        let id = serde_json::to_string(binding)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(mut entry) = load_entry(&tx, &id, key)? else {
+        let handled = Self::acknowledge_in(&tx, binding, key, revision)?;
+        tx.commit()?;
+        Ok(handled)
+    }
+
+    pub(crate) fn acknowledge_in(
+        tx: &rusqlite::Transaction<'_>,
+        binding: &Binding<'_>,
+        key: MessageKey,
+        revision: u64,
+    ) -> Result<bool, Error> {
+        binding.check(key)?;
+        let id = serde_json::to_string(binding)?;
+        let Some(mut entry) = load_entry(tx, &id, key)? else {
             return Ok(false);
         };
         let previous = entry.pending().and_then(|p| p.replaces_revision);
         let handled = entry.acknowledge(revision);
         // An old receipt can establish the baseline without consuming the pending edit.
         if handled || previous != entry.pending().and_then(|p| p.replaces_revision) {
-            save_entry(&tx, &id, &entry)?;
+            save_entry(tx, &id, &entry)?;
         }
-        tx.commit()?;
         Ok(handled)
     }
 

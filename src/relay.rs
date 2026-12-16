@@ -708,15 +708,59 @@ impl Catalog {
     }
 
     pub fn acknowledge(&mut self, sub: &Subscription, receipt: &Receipt) -> Result<()> {
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::acknowledge_in(&tx, sub, receipt)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Commit a user's receipt decision and release its exact version together.
+    /// A concurrent retry must never consume the original pending page.
+    pub(crate) fn resolve_delivery(
+        &self,
+        sub: &mut Subscription,
+        receipt: Option<&Receipt>,
+    ) -> Result<()> {
+        if sub.state == State::Listening || sub.in_flight.is_none() {
+            return Err(Error::Conflict);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let mut reset = sub.clone();
+        reset.in_flight = None;
+        reset.state = State::Stopped;
+        reset.owner = None;
+        reset.reason = None;
+        self.save(&mut reset)?;
+        if let Some(confirmed) = receipt {
+            if Some(confirmed) != sub.in_flight.as_ref() {
+                return Err(Error::Conflict);
+            }
+            Self::acknowledge_in(&tx, sub, confirmed)?;
+        }
+        tx.commit()?;
+        *sub = reset;
+        Ok(())
+    }
+
+    fn acknowledge_in(
+        tx: &rusqlite::Transaction<'_>,
+        sub: &Subscription,
+        receipt: &Receipt,
+    ) -> Result<()> {
         let expected = delivery::receipt_id(&sub.id, &receipt.revisions);
         if expected != receipt.id {
             return Err(Error::Denied);
         }
         for (key, revision) in &receipt.revisions {
-            self.store
-                .acknowledge(&sub.at(key.channel_id), *key, *revision)?;
+            Store::acknowledge_in(tx, &sub.at(key.channel_id), *key, *revision)?;
         }
-        self.store.db.execute(
+        tx.execute(
             "DELETE FROM read_pages WHERE id=?1 AND receipt=?2",
             params![sub.id, serde_json::to_vec(receipt)?],
         )?;

@@ -1242,7 +1242,14 @@ mod tests {
             rt.send_pending(&mut sub, &Probe(true), |_| true),
             Err(Error::Uncertain)
         ));
-        // Only the local operator can mark an ambiguous attempt as undelivered.
+        // A manager cannot reconcile a receipt still owned by the sender.
+        assert!(matches!(
+            rt.catalog.resolve_delivery(&mut sub, None),
+            Err(Error::Conflict)
+        ));
+        rt.suspend(&mut sub, Error::Delivery(Failure::Uncertain))
+            .unwrap();
+        let mut stale = sub.clone();
         let mut runtime = Some(rt);
         let result = crate::control::invoke(
             &mut runtime,
@@ -1252,6 +1259,12 @@ mod tests {
         assert_eq!(result["subscription"]["state"], "stopped");
         let mut rt = runtime.unwrap();
         let stopped = rt.catalog.get(&sub.id).unwrap();
+        let receipt = stale.in_flight.clone();
+        assert!(matches!(
+            rt.catalog.resolve_delivery(&mut stale, receipt.as_ref()),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(rt.catalog.count(&stopped).unwrap(), 1);
         let mut active = rt
             .catalog
             .control(&sub.id, stopped.version, Control::Start, "owner")
