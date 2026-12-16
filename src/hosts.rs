@@ -27,7 +27,7 @@ pub struct Session {
 /// Host protocol boundary. Attach only after local approval. Supply the
 /// request's host identity, or None for a locally launched session.
 pub trait Adapter {
-    fn conversations(&self) -> Result<Vec<Conversation>, Failure>;
+    fn conversations(&self, caller: Option<&str>) -> Result<Vec<Conversation>, Failure>;
     fn attach(
         &self,
         address: &str,
@@ -145,15 +145,21 @@ impl Host {
     }
 }
 
-/// Only a local user may enumerate recent conversations. Reject an adapter
-/// response that would address a different host than the one queried.
+/// List recent conversations for the local desktop.
 pub fn conversations() -> Result<Vec<Conversation>, Failure> {
+    discover(None)
+}
+
+/// An approved agent may search only within its own host.
+pub(crate) fn discover(caller: Option<&str>) -> Result<Vec<Conversation>, Failure> {
+    let requester = caller.map(Host::resolve).transpose()?;
     let mut targets = Vec::new();
     for host in Host::ALL {
-        if host.capabilities().discovery
+        if requester.is_none_or(|source| source == host)
+            && host.capabilities().discovery
             && let Some(adapter) = host.adapter()
         {
-            for target in adapter.conversations()? {
+            for target in adapter.conversations(caller)? {
                 if Host::resolve(&target.id)? != host {
                     return Err(Failure::InvalidTarget);
                 }

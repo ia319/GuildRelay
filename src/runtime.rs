@@ -1182,7 +1182,10 @@ mod tests {
         use crate::inbox::{Action, HostState};
         struct Probe(bool);
         impl Adapter for Probe {
-            fn conversations(&self) -> std::result::Result<Vec<Conversation>, Failure> {
+            fn conversations(
+                &self,
+                _: Option<&str>,
+            ) -> std::result::Result<Vec<Conversation>, Failure> {
                 panic!("Sending must not enumerate unrelated destinations")
             }
             fn attach(

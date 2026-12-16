@@ -1,4 +1,5 @@
 //! An approval belongs to one host request and immutable subscription details.
+use super::management::{Access, Command};
 use crate::{
     access,
     config::Mode,
@@ -21,6 +22,7 @@ struct Change {
 }
 
 enum Intent {
+    Manage(Command),
     Create {
         spec: Box<Spec>,
         existing: Option<(String, i64)>,
@@ -75,6 +77,10 @@ impl Approval {
                 change.start,
                 description,
             )
+        } else if op == Some(json!("manage")) {
+            let command: Command = serde_json::from_value(args)?;
+            let details = command.description();
+            (Intent::Manage(command), false, details)
         } else if op == Some(json!("apply")) {
             let start = args
                 .as_object_mut()
@@ -110,7 +116,9 @@ impl Approval {
         } else {
             return Err(Error::Invalid);
         };
-        let action = if start {
+        let action = if matches!(intent, Intent::Manage(_)) {
+            "Subscription management"
+        } else if start {
             "Save and start monitoring now"
         } else {
             "Save stopped"
@@ -140,9 +148,16 @@ impl Approval {
         ))
     }
 
+    pub fn needs_confirmation(&self, authorized: bool) -> bool {
+        match &self.intent {
+            Intent::Manage(command) => command.needs_confirmation(authorized),
+            _ => true,
+        }
+    }
+
     /// Consume the request before any write. A failed start leaves the approved
     /// binding stopped and cannot replay consent against a different version.
-    pub fn approve(self, rt: &mut Runtime) -> Result<Value> {
+    pub fn approve(self, rt: &mut Runtime, grants: &mut Vec<Access>) -> Result<Value> {
         if self.expires <= Instant::now()
             || self.bot != rt.account.bot
             || self.user != rt.account.user
@@ -151,6 +166,7 @@ impl Approval {
             return Err(Error::Denied);
         }
         let mut saved = match self.intent {
+            Intent::Manage(command) => return command.execute(rt, &self.caller, grants),
             Intent::Create {
                 spec,
                 existing: None,

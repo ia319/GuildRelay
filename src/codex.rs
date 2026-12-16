@@ -55,8 +55,8 @@ pub(crate) fn configure_child(command: &mut std::process::Command, caller: Optio
 
 pub(crate) struct Adapter;
 impl hosts::Adapter for Adapter {
-    fn conversations(&self) -> Result<Vec<Conversation>, Failure> {
-        Codex::conversations()?
+    fn conversations(&self, caller: Option<&str>) -> Result<Vec<Conversation>, Failure> {
+        Codex::recent(caller)?
             .into_iter()
             .map(|value| serde_json::from_value(value).map_err(|_| Failure::Unavailable))
             .collect()
@@ -85,7 +85,11 @@ pub struct Codex {
 impl Codex {
     /// List at most 50 recent local threads on an explicit discovery request.
     pub fn conversations() -> Result<Vec<Value>, Failure> {
-        let mut client = Bridge::connect(None)?;
+        Self::recent(None)
+    }
+
+    fn recent(caller: Option<&str>) -> Result<Vec<Value>, Failure> {
+        let mut client = Bridge::connect(caller)?;
         let result = client.tool(
             "list_threads",
             json!({"mode":"history","hostId":"local","source":"codex","limit":50}),
