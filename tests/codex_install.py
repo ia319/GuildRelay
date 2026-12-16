@@ -56,6 +56,10 @@ def check_installed_plugin(codex, base, env, source):
     assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
     relay = next(server for server in servers if server["name"] == "guild-relay")
     assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()
+    panel = relay["tools"]["guild_relay_panel"]
+    assert panel["title"] == "GuildRelay"
+    assert panel["_meta"]["ui"]["resourceUri"] == "ui://guild-relay/panel.html"
+    assert panel["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}, {"type": "thread"}]
     setup = detail["onboardingSkill"]
     assert setup and setup["enabled"] and setup["name"] == "guild-relay:setup"
     assert setup["interface"]["displayName"] == "Set up GuildRelay"

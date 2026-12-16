@@ -1,4 +1,5 @@
 """Check the native binary and its exact marketplace contents offline."""
+import base64
 import hashlib
 import json
 import os
@@ -133,9 +134,15 @@ def call_server(requests, environment):
 tools, panel, fallback = call_server([
     {"id": 2, "method": "tools/list"},
     {"id": 3, "method": "resources/read", "params": {"uri": "ui://guild-relay/panel.html"}},
-    {"id": 4, "method": "tools/call", "params": {"name": "guild_relay_panel"}},
+    {"id": 4, "method": "tools/call", "params": {"name": "guild_relay_panel", "arguments": {}}},
 ], env)
 assert [tool["name"] for tool in tools["tools"]] == ["guild_relay", "guild_relay_panel"]
+panel_tool = tools["tools"][1]
+assert panel_tool["_meta"]["ui"]["resourceUri"] == panel["contents"][0]["uri"]
+assert panel_tool["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}, {"type": "thread"}]
+scheme, icon = panel_tool["icons"][0]["src"].split(",", 1)
+assert scheme == "data:image/svg+xml;base64"
+assert base64.b64decode(icon, validate=True) == (root.parent / "assets/guild-relay.svg").read_bytes()
 html = panel["contents"][0]["text"]
 assert "ui/initialize" in html and "window.ipc" not in html
 assert html.count((root.parent / "assets/guild-relay.svg").read_text(encoding="utf-8")) == 2

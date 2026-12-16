@@ -620,7 +620,7 @@ impl McpSession {
                 };
                 result
             }
-            Some("tools/list") => json!({"tools":[tool(),self.panel.tool()]}),
+            Some("tools/list") => json!({"tools":[tool(),hosts::panel_tool()]}),
             Some("tools/call")
                 if params["name"] == "guild_relay" || params["name"] == "guild_relay_panel" =>
             {

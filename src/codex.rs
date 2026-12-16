@@ -1,4 +1,4 @@
-//! Codex request identity, desktop conversation state and delivery receipts.
+//! Codex request identity, panel entrypoints, conversation state and delivery receipts.
 mod bridge;
 use crate::{
     delivery::{Failure, Receiver},
@@ -17,6 +17,14 @@ pub(crate) fn request_thread(params: &Value) -> Option<&str> {
     params["_meta"]["threadId"]
         .as_str()
         .filter(|id| hosts::Host::resolve(id) == Ok(hosts::Host::Codex))
+}
+
+pub(crate) fn panel_tool() -> Value {
+    // Codex can discover entrypoints before it advertises an embedded renderer.
+    // Only the subsequent open call needs to choose a presentation mode.
+    let mut tool = crate::panel::tool();
+    tool["_meta"]["openai/ui"] = json!({"entrypoints":[{"type":"global"},{"type":"thread"}]});
+    tool
 }
 
 #[cfg(all(

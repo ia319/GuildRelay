@@ -200,12 +200,16 @@ fn embedded_discovery_never_exposes_credential_entry() {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
             json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
             json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ui://guild-relay/panel.html"}}),
-            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"guild_relay_panel"}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"guild_relay_panel","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"ui://guild-relay/credentials.html"}}),
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"guild_relay","arguments":{"op":"open_local"}}}),
         ],
     );
     let tool = &replies[1]["result"]["tools"][1];
+    assert_eq!(
+        tool["_meta"]["openai/ui"]["entrypoints"],
+        json!([{"type":"global"},{"type":"thread"}])
+    );
     assert_eq!(
         tool["_meta"]["ui"]["resourceUri"],
         replies[2]["result"]["resources"][0]["uri"]
@@ -259,17 +263,30 @@ fn batches_are_scoped_to_the_negotiated_revision() {
 }
 
 #[test]
-fn headless_tools_only_host_returns_actionable_fallback() {
+fn tools_only_hosts_discover_both_entrypoints_before_falling_back_on_open() {
     let replies = send(
         "mcp",
         &[
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guild_relay_panel"}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"extensions":{"codex/connection-lease":{}}}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"guild_relay_panel","arguments":{}}}),
         ],
     );
-    assert!(replies[0]["result"]["tools"][1].get("_meta").is_none());
+    let tools = &replies[1]["result"]["tools"];
+    assert!(tools[0].get("_meta").is_none());
+    let panel = &tools[1];
+    assert_eq!(panel["title"], "GuildRelay");
     assert_eq!(
-        replies[1]["result"]["structuredContent"]["reason"],
+        panel["_meta"]["ui"]["resourceUri"],
+        replies[2]["result"]["resources"][0]["uri"]
+    );
+    assert_eq!(
+        panel["_meta"]["openai/ui"]["entrypoints"],
+        json!([{"type":"global"},{"type":"thread"}])
+    );
+    assert_eq!(
+        replies[3]["result"]["structuredContent"]["reason"],
         "headless_host"
     );
 }

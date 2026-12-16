@@ -1,8 +1,21 @@
 //! MCP Apps discovery and explicit fallback to the local executable.
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 const URI: &str = "ui://guild-relay/panel.html";
 const MIME: &str = "text/html;profile=mcp-app";
+
+pub(crate) fn tool() -> Value {
+    let icon = STANDARD.encode(include_bytes!("../assets/guild-relay.svg"));
+    json!({
+        "name":"guild_relay_panel",
+        "title":"GuildRelay",
+        "icons":[{"src":format!("data:image/svg+xml;base64,{icon}"),"mimeType":"image/svg+xml"}],
+        "description":"Open GuildRelay only when the user requests its panel. On a tools-only desktop host this opens a local window. Never start a subscription.",
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{}},
+        "_meta":{"ui":{"resourceUri":URI}}
+    })
+}
 
 pub(crate) fn resource() -> Value {
     json!({"uri":URI,"name":"GuildRelay","mimeType":MIME})
@@ -37,18 +50,6 @@ impl Panel {
             params["capabilities"]["extensions"]["io.modelcontextprotocol/ui"]["mimeTypes"]
                 .as_array()
                 .is_some_and(|types| types.iter().any(|t| t == MIME));
-    }
-
-    pub(crate) fn tool(&self) -> Value {
-        let mut tool = json!({
-            "name":"guild_relay_panel",
-            "description":"Open GuildRelay only when the user requests its panel. On a tools-only desktop host this opens a local window. Never start a subscription.",
-            "inputSchema":{"type":"object","additionalProperties":false,"properties":{}}
-        });
-        if self.embedded {
-            tool["_meta"] = json!({"ui":{"resourceUri":URI},"openai/ui":{"entrypoints":[{"type":"global"},{"type":"thread"}]}});
-        }
-        tool
     }
 
     pub(crate) fn open(&mut self, local: bool, _target: Option<&str>) -> Value {
