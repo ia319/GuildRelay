@@ -4,6 +4,8 @@ const bridge = (() => {
   let origin;
   const waiting = new Map();
   const version = "2026-01-26";
+  const viewId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
 
   function send(packet) {
     window.parent.postMessage({jsonrpc: "2.0", ...packet}, !origin || origin === "null" ? "*" : origin);
@@ -70,7 +72,8 @@ const bridge = (() => {
         return {status: "ok"};
       }
       const name = this.global ? "guild_relay_manager" : "guild_relay";
-      const result = await rpc("tools/call", {name, arguments: input},
+      const args = this.global ? {...input, view_id:viewId} : input;
+      const result = await rpc("tools/call", {name, arguments: args},
         ["apply", "manage"].includes(input.op) ? 310000 : 60000);
       if (!result?.structuredContent) throw new Error("Missing GuildRelay response. Check the host connection.");
       return result.structuredContent;

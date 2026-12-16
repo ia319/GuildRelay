@@ -20,7 +20,7 @@ use std::{
 pub enum Caller {
     Local,
     Agent(Option<String>),
-    Sidebar(Option<String>),
+    Sidebar(Option<String>, u128),
 }
 
 impl Caller {
@@ -31,11 +31,11 @@ impl Caller {
     fn scope(&self) -> Result<Option<&str>> {
         match self {
             Self::Local => Ok(None),
-            Self::Agent(Some(thread)) | Self::Sidebar(Some(thread)) => {
+            Self::Agent(Some(thread)) | Self::Sidebar(Some(thread), _) => {
                 Host::resolve(thread)?;
                 Ok(Some(thread))
             }
-            Self::Agent(None) | Self::Sidebar(None) => Err(Error::Denied),
+            Self::Agent(None) | Self::Sidebar(None, _) => Err(Error::Denied),
         }
     }
 }
@@ -501,7 +501,7 @@ impl McpSession {
                 Err(e) => failure(e),
             };
         }
-        if args["op"] == "status" && matches!(caller, Caller::Sidebar(_)) {
+        if args["op"] == "status" && matches!(caller, Caller::Sidebar(..)) {
             return reply(self.sidebar_status(runtime, caller));
         }
         let before = runtime.as_ref().map(|rt| (rt.account.bot, rt.account.user));
@@ -727,12 +727,35 @@ impl McpSession {
                 ) =>
             {
                 let thread = hosts::request_target(params, caller.scope().ok().flatten());
-                let sidebar = params["name"] == "guild_relay_manager";
-                let caller = if sidebar {
-                    Caller::Sidebar(thread)
+                let mut input = params.clone();
+                let caller = if params["name"] == "guild_relay_manager" {
+                    let args = &mut input["arguments"];
+                    if args.is_null() || *args == json!({}) {
+                        return Some(tool_reply(id, json!({"status":"ok","view":"embedded"})));
+                    }
+                    // The page ID limits reuse of an approved grant across tabs.
+                    // It never substitutes for a host thread or a decision.
+                    let view = args
+                        .as_object_mut()
+                        .and_then(|a| a.remove("view_id"))
+                        .and_then(|v| {
+                            v.as_str()
+                                .filter(|s| {
+                                    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                                })
+                                .and_then(|s| u128::from_str_radix(s, 16).ok())
+                        });
+                    let Some(view) = view else {
+                        return Some(tool_reply(
+                            id,
+                            json!({"status":"error","reason":"missing_view_identity"}),
+                        ));
+                    };
+                    Caller::Sidebar(thread, view)
                 } else {
                     Caller::Agent(thread)
                 };
+                let params = &input;
                 if let Some(profile) = self.selected.remove(&caller) {
                     if !matches!(profile.current_credentials(), Ok(true)) {
                         self.grants
@@ -768,27 +791,24 @@ impl McpSession {
         params: &Value,
     ) -> Value {
         let args = &params["arguments"];
-        let value =
-            if matches!(caller, Caller::Sidebar(_)) && (args.is_null() || args == &json!({})) {
-                json!({"status":"ok","view":"embedded"})
-            } else if params["name"] == "guild_relay_panel" {
-                if args.is_null() || args == &json!({}) {
-                    self.panel.open(false, caller.scope().ok().flatten())
-                } else {
-                    json!({"status":"error","reason":"Invalid panel arguments"})
-                }
-            } else if matches!(
-                args["op"].as_str(),
-                Some("apply" | "request_delivery" | "manage")
-            ) {
-                return self
-                    .ask(runtime, caller, id, args.clone())
-                    .unwrap_or_else(|e| {
-                        tool_reply(id, json!({"status":"error","reason":e.to_string()}))
-                    });
+        let value = if params["name"] == "guild_relay_panel" {
+            if args.is_null() || args == &json!({}) {
+                self.panel.open(false, caller.scope().ok().flatten())
             } else {
-                self.agent_call(runtime, caller, args.clone())
-            };
+                json!({"status":"error","reason":"Invalid panel arguments"})
+            }
+        } else if matches!(
+            args["op"].as_str(),
+            Some("apply" | "request_delivery" | "manage")
+        ) {
+            return self
+                .ask(runtime, caller, id, args.clone())
+                .unwrap_or_else(|e| {
+                    tool_reply(id, json!({"status":"error","reason":e.to_string()}))
+                });
+        } else {
+            self.agent_call(runtime, caller, args.clone())
+        };
         tool_reply(id, value)
     }
 }
@@ -1194,7 +1214,10 @@ mod tests {
             ..Default::default()
         };
         let origin = Caller::Agent(None);
-        let call = |name: &str, args: Value| {
+        let call = |name: &str, mut args: Value| {
+            if name == "guild_relay_manager" {
+                args["view_id"] = json!("a".repeat(32));
+            }
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":name,"_meta":{"threadId":"shared"},"arguments":args}})
         };
@@ -1213,6 +1236,16 @@ mod tests {
         let prompt = session.rpc(&mut runtime, &origin, grant).unwrap();
         let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"allow":true}}});
         session.rpc(&mut runtime, &origin, accept).unwrap();
+        let mut other = status.clone();
+        other["params"]["arguments"]["view_id"] = json!("b".repeat(32));
+        let gated = session.rpc(&mut runtime, &origin, other.clone()).unwrap();
+        assert_eq!(gated["result"]["structuredContent"]["management"], false);
+        other["params"]["_meta"] = json!({});
+        let missing = session.rpc(&mut runtime, &origin, other).unwrap();
+        assert_eq!(
+            missing["result"]["structuredContent"]["reason"],
+            "missing_host_identity"
+        );
         let ready = session.rpc(&mut runtime, &origin, status).unwrap();
         assert_eq!(ready["result"]["structuredContent"]["management"], true);
         let model = call("guild_relay", json!({"op":"manage","action":"list"}));

@@ -50,6 +50,7 @@ pub(crate) fn manager_tool(mut schema: Value) -> Value {
         .as_object_mut()
         .expect("tool schema")
         .remove("required");
+    schema["properties"]["view_id"] = json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
     tool["inputSchema"] = schema;
     tool["_meta"] = json!({"ui":{"resourceUri":crate::panel::MANAGER,"visibility":["app"]},
         "openai/ui":{"entrypoints":[{"type":"global"}]}});

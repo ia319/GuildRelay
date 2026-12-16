@@ -313,6 +313,8 @@ def sidebar(page):
     frame.wait_for_selector("dialog", state="hidden")
     calls = page.evaluate("calls")
     assert all(call["name"] == "guild_relay_manager" for call in calls)
+    view_ids = {call["arguments"]["view_id"] for call in calls}
+    assert len(view_ids) == 1 and len(view_ids.pop()) == 32
     saved = next(c["arguments"] for c in calls if c["arguments"]["op"] == "apply")
     assert saved["start"] and saved["spec"]["conversation"] == "codex://threads/target"
     assert saved["spec"]["config"]["delivery"]["mode"] == "batch"

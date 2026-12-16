@@ -144,7 +144,7 @@ impl Approval {
             _ if start => "Save and start monitoring now",
             _ => "Save stopped",
         };
-        let surface = if matches!(requester, super::Caller::Sidebar(_)) {
+        let surface = if matches!(requester, super::Caller::Sidebar(..)) {
             "sidebar"
         } else {
             "conversation"
