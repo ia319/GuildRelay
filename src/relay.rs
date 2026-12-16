@@ -773,6 +773,57 @@ mod tests {
     use super::*;
     use crate::message::Observation;
     #[test]
+    fn controllers_share_a_catalog_without_stealing_a_live_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("listeners.db");
+        let account = Account::synthetic();
+        let open = || {
+            Catalog::new(
+                Store::open(&path, &[9; 32]).unwrap(),
+                account.user,
+                account.bot,
+            )
+            .unwrap()
+        };
+        let first = open();
+        let second = open();
+        let spec: Spec = serde_json::from_value(
+            json!({"guild":"3","channel":"4","conversation":"b","config":{"version":1}}),
+        )
+        .unwrap();
+        let saved = first.grant(spec).unwrap();
+        let old = second.get(&saved.id).unwrap();
+        let active = first
+            .control(&saved.id, saved.version, Control::Start, "owner-a")
+            .unwrap();
+        assert!(matches!(
+            second.control(&old.id, old.version, Control::Start, "owner-b"),
+            Err(Error::Conflict)
+        ));
+        let duplicate = second
+            .control(&active.id, active.version, Control::Start, "owner-b")
+            .unwrap();
+        assert_eq!(duplicate.owner.as_deref(), Some("owner-a"));
+        let paused = second
+            .control(&active.id, active.version, Control::Pause, "")
+            .unwrap();
+        assert!(first.get(&active.id).unwrap().owner.is_none());
+        let resumed = second
+            .control(&paused.id, paused.version, Control::Resume, "owner-b")
+            .unwrap();
+        assert!(matches!(
+            first.control(&active.id, active.version, Control::Stop, ""),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(
+            first.get(&resumed.id).unwrap().owner.as_deref(),
+            Some("owner-b")
+        );
+        drop(first);
+        assert_eq!(open().get(&resumed.id).unwrap().version, resumed.version);
+    }
+
+    #[test]
     fn stopped_edits_reschedule_compatible_work_and_roll_back_exclusions() {
         let mut catalog = Catalog::in_memory(&Account::synthetic()).unwrap();
         let spec: Spec =

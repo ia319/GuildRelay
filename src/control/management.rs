@@ -412,6 +412,26 @@ mod tests {
     use crate::access::Account;
 
     #[test]
+    fn expired_management_never_extends_on_read_or_authorizes_a_second_surface() {
+        let mut rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let requester = Caller::Agent(Some("shared".into()));
+        let mut grants = vec![];
+        Command::Authorize {}
+            .execute(&mut rt, &requester, &mut grants)
+            .unwrap();
+        assert!(grants[0].matches(&rt, &requester));
+        assert!(!grants[0].matches(&rt, &Caller::Sidebar(Some("shared".into()))));
+        grants[0].until = Instant::now();
+        assert!(!grants[0].matches(&rt, &requester));
+        let (pause, _) = Command::prepare(
+            &rt,
+            json!({"action":"control","operation":"pause","all":true}),
+        )
+        .unwrap();
+        assert!(pause.needs_confirmation(grants[0].matches(&rt, &requester)));
+    }
+
+    #[test]
     fn even_an_authorized_manager_must_review_each_destructive_change() {
         let mut rt = Runtime::open(Account::synthetic(), true).unwrap();
         let sub=rt.catalog.grant(serde_json::from_value(json!({
