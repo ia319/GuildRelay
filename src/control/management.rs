@@ -18,17 +18,20 @@ use std::{
 const ACCESS_MINUTES: u64 = 15;
 
 pub(super) struct Access {
-    requester: Caller,
+    pub(super) requester: Caller,
     user: Id,
     bot: Id,
     until: Instant,
 }
 
 impl Access {
+    pub fn account(&self) -> (Id, Id) {
+        (self.bot, self.user)
+    }
+
     pub fn matches(&self, rt: &Runtime, requester: &Caller) -> bool {
         &self.requester == requester
-            && self.user == rt.account.user
-            && self.bot == rt.account.bot
+            && self.account() == (rt.account.bot, rt.account.user)
             && self.until > Instant::now()
     }
 }
@@ -95,7 +98,6 @@ impl Item {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     List {},
-    Profiles {},
     Targets {
         search: Option<String>,
     },
@@ -241,9 +243,6 @@ impl Command {
                     rt.catalog.count(&sub)?
                 )
             }
-            Self::Profiles {} => {
-                "List the names and IDs of saved bots available to this launcher.".into()
-            }
             Self::List {} => "List subscription IDs, sources, destinations, delivery settings \
                 and status for this bot. No message access."
                 .into(),
@@ -264,7 +263,6 @@ impl Command {
     pub fn needs_confirmation(&self, authorized: bool) -> bool {
         match self {
             Self::Authorize {}
-            | Self::Profiles {}
             | Self::Diagnose(_)
             | Self::Details(_)
             | Self::Edit { .. }
@@ -290,9 +288,6 @@ impl Command {
     ) -> Result<Value> {
         let caller = requester.scope()?.ok_or(Error::Denied)?;
         match self {
-            Self::Profiles {} => {
-                Ok(json!({"status":"ok","profiles":crate::access::Account::profiles()?}))
-            }
             Self::Diagnose(item) => rt.diagnose(&item.load(rt)?, caller),
             Self::Details(item) => {
                 let sub = item.load(rt)?;

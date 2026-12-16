@@ -487,6 +487,9 @@ impl McpSession {
             };
         }
         if args["op"] == "source" && target.is_some() {
+            if args.as_object().is_none_or(|a| a.len() != 2) {
+                return failure(Error::Invalid);
+            }
             return match args["link"]
                 .as_str()
                 .ok_or(Error::Invalid)
@@ -501,9 +504,12 @@ impl McpSession {
         if args["op"] == "status" && matches!(caller, Caller::Sidebar(_)) {
             return reply(self.sidebar_status(runtime, caller));
         }
+        let before = runtime.as_ref().map(|rt| (rt.account.bot, rt.account.user));
         let result = dispatch_request(runtime, caller, args, &self.grants);
-        if runtime.is_none() {
-            self.grants.clear();
+        if runtime.is_none()
+            && let Some(old) = before
+        {
+            self.grants.retain(|g| g.account() != old);
         }
         reply(result)
     }
@@ -514,15 +520,8 @@ impl McpSession {
         if caller.scope().is_err() {
             return Ok(handoff("missing_host_identity", "select_conversation"));
         }
-        if runtime
-            .as_ref()
-            .is_none_or(|rt| !matches!(rt.current_credentials(), Ok(true)))
-        {
-            self.grants.clear();
-            let status = request(runtime, caller, json!({"op":"status"}))?;
-            if runtime.is_none() {
-                return Ok(status);
-            }
+        if let Some(status) = self.connect_for_request(runtime, caller)? {
+            return Ok(status);
         }
         let rt = runtime.as_mut().ok_or(Error::Denied)?;
         if !self.grants.iter().any(|g| g.matches(rt, caller)) {
@@ -532,6 +531,24 @@ impl McpSession {
         summary["management"] = json!(true);
         summary["hosts"] = json!(Host::ALL.map(Host::capabilities));
         Ok(summary)
+    }
+
+    fn connect_for_request(
+        &mut self,
+        runtime: &mut Option<Runtime>,
+        caller: &Caller,
+    ) -> Result<Option<Value>> {
+        if let Some(rt) = runtime {
+            if matches!(rt.current_credentials(), Ok(true)) {
+                return Ok(None);
+            }
+            self.grants
+                .retain(|g| g.account() != (rt.account.bot, rt.account.user));
+            *runtime = None;
+            return Ok(Some(handoff("credentials_changed", "reload_connection")));
+        }
+        let status = request(runtime, caller, json!({"op":"status"}))?;
+        Ok(runtime.is_none().then_some(status))
     }
 
     fn ask(
@@ -554,23 +571,19 @@ impl McpSession {
                 handoff("host_approval_unavailable", "use_a_form_capable_host"),
             ));
         }
-        if runtime
-            .as_ref()
-            .is_none_or(|rt| !matches!(rt.current_credentials(), Ok(true)))
-        {
-            self.grants.clear();
-            let status = request(runtime, caller, json!({"op":"status"}))?;
-            if runtime.is_none() {
-                return Ok(tool_reply(id, status));
-            }
+        let profile_request = args["op"] == "manage"
+            && matches!(args["action"].as_str(), Some("profiles" | "select_bot"));
+        if !profile_request && let Some(status) = self.connect_for_request(runtime, caller)? {
+            return Ok(tool_reply(id, status));
         }
-        let rt = runtime.as_mut().ok_or(Error::Denied)?;
-        let (pending, message) = Approval::prepare(rt, id, caller, args)?;
-        let authorized = self.grants.iter().any(|grant| grant.matches(rt, caller));
+        let (pending, message) = Approval::prepare(runtime.as_ref(), id, caller, args)?;
+        let authorized = runtime
+            .as_ref()
+            .is_some_and(|rt| self.grants.iter().any(|grant| grant.matches(rt, caller)));
         if !pending.needs_confirmation(authorized) {
             return Ok(tool_reply(
                 id,
-                pending.approve(rt, &mut self.grants, &mut self.selected)?,
+                pending.approve(runtime.as_mut(), &mut self.grants, &mut self.selected)?,
             ));
         }
         let mut form = json!({"jsonrpc":"2.0","id":pending.id,"method":"elicitation/create","params":{
@@ -603,18 +616,9 @@ impl McpSession {
         {
             json!({"status":"cancelled"})
         } else {
-            let requester = pending.requester.clone();
-            let mut selected = self.selected.remove(&requester);
-            let result = selected
-                .as_mut()
-                .or(runtime.as_mut())
-                .ok_or(Error::Denied)
-                .and_then(|rt| pending.approve(rt, &mut self.grants, &mut self.selected))
-                .unwrap_or_else(|e| json!({"status":"error","reason":e.to_string()}));
-            if let Some(old) = selected {
-                self.selected.entry(requester).or_insert(old);
-            }
-            result
+            pending
+                .approve(runtime.as_mut(), &mut self.grants, &mut self.selected)
+                .unwrap_or_else(|e| json!({"status":"error","reason":e.to_string()}))
         };
         Some(tool_reply(&call, outcome))
     }
@@ -1112,6 +1116,36 @@ mod tests {
             session.rpc(&mut r, &caller, packet).unwrap()["result"]["isError"],
             true
         );
+    }
+
+    #[test]
+    fn profile_selection_and_source_validation_need_no_default_connection() {
+        let mut session = McpSession {
+            forms: true,
+            ..Default::default()
+        };
+        let mut runtime = None;
+        let caller = Caller::Agent(Some("a".into()));
+        let source = json!({"op":"source","link":"https://discord.com/channels/3/4","bot_id":"5"});
+        assert_eq!(
+            session.agent_call(&mut runtime, &caller, source)["status"],
+            "error"
+        );
+        let source = json!({"op":"source","link":"https://discord.com/channels/3/4"});
+        assert_eq!(
+            session.agent_call(&mut runtime, &caller, source)["channel"],
+            "4"
+        );
+        let prompt = session
+            .ask(
+                &mut runtime,
+                &caller,
+                &json!(1),
+                json!({"op":"manage","action":"profiles"}),
+            )
+            .unwrap();
+        assert_eq!(prompt["method"], "elicitation/create");
+        assert!(runtime.is_none());
     }
 
     #[test]

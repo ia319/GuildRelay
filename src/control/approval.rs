@@ -22,6 +22,7 @@ struct Change {
 }
 
 enum Intent {
+    Profiles,
     Select(Id),
     Manage(Command),
     Create {
@@ -38,16 +39,15 @@ pub(super) struct Approval {
     pub call: Value,
     pub id: String,
     pub expires: Instant,
-    pub(super) requester: super::Caller,
-    bot: Id,
-    user: Id,
+    requester: super::Caller,
+    account: Option<(Id, Id)>,
     start: bool,
     intent: Intent,
 }
 
 impl Approval {
     pub fn prepare(
-        rt: &Runtime,
+        rt: Option<&Runtime>,
         call: &Value,
         requester: &super::Caller,
         mut args: Value,
@@ -55,6 +55,7 @@ impl Approval {
         let caller = requester.scope()?.ok_or(Error::Denied)?;
         let op = args.as_object_mut().ok_or(Error::Invalid)?.remove("op");
         let (intent, start, description) = if op == Some(json!("request_delivery")) {
+            let rt = rt.ok_or(Error::Denied)?;
             let change: Change = serde_json::from_value(args)?;
             let (guild, channel, message) =
                 crate::history::discord_link(&change.link).map_err(|_| Error::Invalid)?;
@@ -79,6 +80,12 @@ impl Approval {
                 change.start,
                 description,
             )
+        } else if op == Some(json!("manage")) && args == json!({"action":"profiles"}) {
+            (
+                Intent::Profiles,
+                false,
+                "List the names and IDs of saved bots available to this launcher.".to_owned(),
+            )
         } else if op == Some(json!("manage")) && args["action"] == "select_bot" {
             let bot: Id = serde_json::from_value(args["bot_id"].clone())?;
             if args != json!({"action":"select_bot","bot_id":bot})
@@ -94,9 +101,10 @@ impl Approval {
                 ),
             )
         } else if op == Some(json!("manage")) {
-            let (command, details) = Command::prepare(rt, args)?;
+            let (command, details) = Command::prepare(rt.ok_or(Error::Denied)?, args)?;
             (Intent::Manage(command), false, details)
         } else if op == Some(json!("apply")) {
+            let rt = rt.ok_or(Error::Denied)?;
             let start = args
                 .as_object_mut()
                 .and_then(|a| a.remove("start"))
@@ -131,24 +139,39 @@ impl Approval {
         } else {
             return Err(Error::Invalid);
         };
-        let action = if matches!(intent, Intent::Manage(_) | Intent::Select(_)) {
-            "Subscription management"
-        } else if start {
-            "Save and start monitoring now"
-        } else {
-            "Save stopped"
+        let action = match &intent {
+            Intent::Manage(_) | Intent::Select(_) | Intent::Profiles => "Subscription management",
+            _ if start => "Save and start monitoring now",
+            _ => "Save stopped",
         };
         let surface = if matches!(requester, super::Caller::Sidebar(_)) {
             "sidebar"
         } else {
             "conversation"
         };
-        let prompt = format!(
-            "GuildRelay · {action} ({surface})\nBot {} · user {} · requester {}\nAutomatic delivery may wake the destination and insert revisions. Check its read-only access, disabled network and restricted tools. The host cannot verify these settings.\n{description}",
-            rt.account.bot,
-            rt.account.user,
+        let context = rt.map_or_else(
+            || "Saved connections".to_owned(),
+            |r| format!("Bot {} · user {}", r.account.bot, r.account.user),
+        );
+        let mut prompt = format!(
+            "GuildRelay · {action} ({surface})\n{context} · requester {}\n{description}",
             json!(caller)
         );
+        if matches!(intent, Intent::Create { .. } | Intent::Delivery { .. })
+            || matches!(
+                &intent,
+                Intent::Manage(
+                    Command::Edit { .. }
+                        | Command::Control {
+                            operation: super::management::Operation::Start
+                                | super::management::Operation::Resume,
+                            ..
+                        }
+                )
+            )
+        {
+            prompt.push_str("\nAutomatic delivery may wake the destination and insert revisions. Check read-only access, disabled network and restricted tools. The host cannot verify these settings.");
+        }
         let id = format!(
             "grant-{:032x}",
             u128::from_ne_bytes(access::random_key()?[..16].try_into().unwrap())
@@ -158,8 +181,7 @@ impl Approval {
                 call: call.clone(),
                 id,
                 requester: requester.clone(),
-                bot: rt.account.bot,
-                user: rt.account.user,
+                account: rt.map(|r| (r.account.bot, r.account.user)),
                 start,
                 intent,
                 expires: Instant::now() + Duration::from_secs(300),
@@ -179,30 +201,41 @@ impl Approval {
     /// binding stopped and cannot replay consent against a different version.
     pub fn approve(
         self,
-        rt: &mut Runtime,
+        default: Option<&mut Runtime>,
         grants: &mut Vec<Access>,
         selected: &mut std::collections::HashMap<super::Caller, Runtime>,
     ) -> Result<Value> {
-        if self.expires <= Instant::now()
-            || self.bot != rt.account.bot
-            || self.user != rt.account.user
-            || !rt.current_credentials()?
-        {
+        if self.expires <= Instant::now() {
             return Err(Error::Denied);
         }
         let caller = self.requester.scope()?.ok_or(Error::Denied)?;
-        let mut saved = match self.intent {
-            Intent::Select(bot) => {
-                if rt.temporary || rt.owns_listeners()? {
-                    return Err(Error::Conflict);
-                }
-                let account = access::Account::saved_for(bot)?;
-                let result = json!({"status":"ok","bot_id":bot,"bot":account.name});
-                let next = Runtime::open(account, false)?;
-                grants.retain(|g| !g.matches(rt, &self.requester));
-                selected.insert(self.requester, next);
-                return Ok(result);
+        // Selecting a saved profile replaces only an explicit override. A shared
+        // default can keep monitoring while another caller chooses a different bot.
+        if matches!(self.intent, Intent::Profiles) {
+            return Ok(json!({"status":"ok","profiles":access::Account::profiles()?}));
+        }
+        if let Intent::Select(bot) = self.intent {
+            if let Some(previous) = selected.get(&self.requester)
+                && previous.owns_listeners()?
+            {
+                return Err(Error::Conflict);
             }
+            let account = access::Account::saved_for(bot)?;
+            let result = json!({"status":"ok","bot_id":bot,"bot":account.name});
+            let next = Runtime::open(account, false)?;
+            grants.retain(|g| g.requester != self.requester);
+            selected.insert(self.requester, next);
+            return Ok(result);
+        }
+        let rt = selected
+            .get_mut(&self.requester)
+            .or(default)
+            .ok_or(Error::Denied)?;
+        if self.account != Some((rt.account.bot, rt.account.user)) || !rt.current_credentials()? {
+            return Err(Error::Denied);
+        }
+        let mut saved = match self.intent {
+            Intent::Select(_) | Intent::Profiles => unreachable!(),
             Intent::Manage(command) => return command.execute(rt, &self.requester, grants),
             Intent::Create {
                 spec,

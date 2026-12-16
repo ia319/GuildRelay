@@ -385,12 +385,12 @@ async function refresh() {
       el("connectLabel").textContent = "Request access";
       el("setup").querySelector("details").hidden = true;
     }
-    if (bridge.global && !ready && sheet.open) sheet.close();
+    if (bridge.global && !ready && snapshot?.management && sheet.open) sheet.close();
     el("setup").hidden = ready;
     el("privacy").hidden = ready || noTarget || gated;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
-    el("account").hidden = bridge.global ? !ready && !gated : !ready || !bridge.local;
+    el("account").hidden = bridge.global ? noTarget || locked : !ready || !bridge.local;
     el("account").textContent = bridge.global ? "Choose bot" : "Settings";
     el("connection").dataset.state = ready ? data.connection : "offline";
     el("connection").textContent = gated || (bridge.global && ready) ? data.bot :
