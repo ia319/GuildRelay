@@ -226,9 +226,6 @@ function render(rows) {
   const list = el("list");
   const controls = el("controls");
   controls.replaceChildren();
-  if (bridge.local && snapshot?.draft?.request_id) {
-    controls.append(button("Review agent request", () => reviewDraft(snapshot), "primary"));
-  }
   controls.append(bridge.local ? button("New subscription", () => edit(), "primary")
     : button("Open locally", connect, "primary"));
   list.replaceChildren();
@@ -322,13 +319,6 @@ async function refresh() {
     el("lifetime").textContent = ready ? (bridge.local ? "Closing this window stops listeners started here."
       : "Listeners started here stop when the host session ends. Closing this view leaves the host running.") : "";
     if (JSON.stringify(snapshot) !== JSON.stringify(data)) {
-      if (data.resolution && data.resolution.request_id !== snapshot?.resolution?.request_id) {
-        const { status, reason } = data.resolution.resolved;
-        if (sheet.open && el("body").dataset.request === data.resolution.request_id) sheet.close();
-        notice(status === "approved" ? "Subscription approved and saved stopped."
-          : status === "error" ? "Approval failed. " + reason + " Check access and request a new review."
-          : "Agent request " + status + ".");
-      }
       snapshot = data;
       render(data.subscriptions || []);
     }

@@ -1,28 +1,5 @@
 "use strict";
 
-async function reviewDraft({ draft, bot_id, user_id, temporary }) {
-  const decide = async approved => {
-    await request("decide", { request_id: draft.request_id, approved, bot: bot_id, user: user_id });
-    sheet.close();
-    notice(approved ? "Decision sent. Check the result in the requesting session." : "Request declined.");
-    await refresh();
-  };
-  const decline = button("Decline", () => decide(false));
-  show("Agent request", node("p", "A local agent requested access to Discord messages."), decline);
-  el("body").dataset.request = draft.request_id;
-  if (temporary) {
-    notice("A session-only connection cannot be shared. Save the connection before reviewing.");
-    return;
-  }
-  const { spec, source } = await request("preview", { spec: draft.spec });
-  if (!sheet.open || !decline.isConnected) return;
-  const approve = button("Approve and save stopped", () => decide(true), "primary");
-  show("Agent request", node("h3", "#" + source.name + " → " + spec.conversation),
-    node("p", "Review the destination, instructions and rules. This agent can start monitoring later."),
-    node("p", deliveryConsent(spec.config.delivery.mode)),
-    node("pre", JSON.stringify(spec, null, 2)), decline, approve);
-}
-
 function field(parent, text, value, choices) {
   const label = node("label", text);
   const input = node(choices ? "select" : typeof value === "string" ? "textarea" : "input");
@@ -50,8 +27,8 @@ function group(parent, title) {
   return box;
 }
 
-function edit(sub, draft) {
-  const original = sub?.spec || draft || {};
+function edit(sub) {
+  const original = sub?.spec || {};
   const config = original.config || {};
   const selection = original.selection || {};
   const delivery = config.delivery || {};

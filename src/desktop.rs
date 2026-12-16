@@ -8,12 +8,7 @@ use guild_relay::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, Write},
-    process::Command,
-    sync::mpsc,
-    time::Duration,
-};
+use std::{process::Command, sync::mpsc, time::Duration};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -42,7 +37,6 @@ enum EventData {
 }
 enum Work {
     Call(Request),
-    Draft(Value),
     Connect(u32, Zeroizing<String>),
 }
 
@@ -66,8 +60,7 @@ fn open_link(link: &str) -> std::io::Result<()> {
         let opener = "/usr/bin/open";
         #[cfg(target_os = "linux")]
         let opener = "xdg-open";
-        // Launchers may stay open during OAuth. Wait off the UI worker
-        // and never feed their output into the host's approval pipe.
+        // Launchers may stay open during OAuth. Wait off the UI worker.
         let mut child = Command::new(opener)
             .arg(link)
             .stdin(std::process::Stdio::null())
@@ -104,54 +97,12 @@ fn connect(runtime: &mut Option<Runtime>, input: &str) -> relay::Result<()> {
     Ok(())
 }
 
-fn worker(rx: mpsc::Receiver<Work>, proxy: EventLoopProxy<EventData>, hosted: bool) {
+fn worker(rx: mpsc::Receiver<Work>, proxy: EventLoopProxy<EventData>) {
     let mut runtime = None;
-    let mut draft = Value::Null;
-    let mut resolution = Value::Null;
     loop {
         let reply = match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(Work::Draft(value)) => {
-                if value.get("resolved").is_some() {
-                    resolution = value;
-                    draft = Value::Null;
-                } else {
-                    draft = value;
-                    resolution = Value::Null;
-                }
-                None
-            }
             Ok(Work::Call(request)) => {
-                let op = request.input["op"].as_str().unwrap_or_default();
-                let result = if hosted && op == "decide" {
-                    let current =
-                        control::invoke(&mut runtime, &Caller::Local, json!({"op":"status"}));
-                    let approved = request.input["approved"] == true;
-                    if !draft["request_id"].is_string()
-                        || request.input["request_id"] != draft["request_id"]
-                    {
-                        json!({"status":"error","reason":"Request changed. Reopen the review."})
-                    } else if approved
-                        && (current["temporary"] != false
-                            || current["bot_id"] != request.input["bot"]
-                            || current["user_id"] != request.input["user"])
-                    {
-                        json!({"status":"error","reason":"Check the saved connection and try again."})
-                    } else {
-                        let response = json!({"request_id":draft["request_id"],"approved":approved,
-                            "bot":current["bot_id"],"user":current["user_id"]});
-                        draft = Value::Null;
-                        if writeln!(std::io::stdout().lock(), "{response}").is_ok() {
-                            json!({"status":"ok"})
-                        } else {
-                            json!({"status":"error","reason":"Host disconnected."})
-                        }
-                    }
-                } else if hosted && op == "status" {
-                    let mut status = control::invoke(&mut runtime, &Caller::Local, request.input);
-                    status["draft"] = draft.clone();
-                    status["resolution"] = resolution.clone();
-                    status
-                } else if request.input["op"] == "help" {
+                let result = if request.input["op"] == "help" {
                     let link = match request.input["page"].as_str() {
                         Some("guide") => {
                             Some("https://docs.discord.com/developers/quick-start/getting-started")
@@ -259,7 +210,7 @@ fn reply(view: &WebView, id: u32, result: &Value) {
     let _ = view.evaluate_script(&format!("bridge.receive({id},JSON.parse({encoded}))"));
 }
 
-pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut events = EventLoopBuilder::<EventData>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("GuildRelay")
@@ -282,21 +233,7 @@ pub fn run(hosted: bool) -> Result<(), Box<dyn std::error::Error>> {
     });
     let view = build_view(builder, &window)?;
     let proxy = events.create_proxy();
-    if hosted {
-        writeln!(std::io::stdout().lock(), "{}", json!({"ready":true}))?;
-        let draft_tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str(&line)
-                    && draft_tx.send(Work::Draft(value)).is_err()
-                {
-                    return;
-                }
-            }
-            let _ = draft_tx.send(Work::Draft(Value::Null));
-        });
-    }
-    std::thread::spawn(move || worker(rx, proxy, hosted));
+    std::thread::spawn(move || worker(rx, proxy));
     let events_proxy = events.create_proxy();
     let mut prompt = None;
     let failed = json!({"status":"error","reason":"Could not open credential entry. Check the local window."});

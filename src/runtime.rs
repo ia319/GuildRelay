@@ -310,10 +310,12 @@ impl Runtime {
     }
 
     pub fn control(&mut self, id: &str, version: i64, op: Control) -> Result<Subscription> {
-        self.control_from(id, version, op, None)
+        self.control_with_origin(id, version, op, None)
     }
 
-    pub(crate) fn control_from(
+    // The caller identifies the sending host. The control layer verifies scope or
+    // consumes a one-time approval before passing a different destination.
+    pub(crate) fn control_with_origin(
         &mut self,
         id: &str,
         version: i64,
@@ -325,9 +327,6 @@ impl Runtime {
             Control::Start | Control::Resume | Control::Collect { .. }
         ) {
             let sub = self.catalog.get(id)?;
-            if caller.is_some_and(|id| id != sub.spec.conversation) {
-                return Err(Error::Denied);
-            }
             if version != sub.version {
                 return Err(Error::Conflict);
             }

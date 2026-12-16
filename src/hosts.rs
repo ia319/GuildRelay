@@ -46,6 +46,7 @@ pub struct Capabilities {
     pub receipts: bool,
     pub native_queue: bool,
     pub wake_up: bool,
+    pub approval: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,17 @@ pub enum Host {
 
 impl Host {
     pub const ALL: [Self; 2] = [Self::Codex, Self::Reader];
+
+    pub(crate) fn approval_form(
+        self,
+        id: &str,
+        message: &str,
+    ) -> Result<serde_json::Value, Failure> {
+        match self {
+            Self::Codex => Ok(codex::approval_form(id, message)),
+            Self::Reader => Err(Failure::InvalidTarget),
+        }
+    }
 
     pub fn capabilities(self) -> Capabilities {
         match self {
@@ -69,6 +81,7 @@ impl Host {
                 receipts: true,
                 native_queue: false,
                 wake_up: true,
+                approval: true,
             },
             Self::Reader => Capabilities {
                 key: self.key(),
@@ -80,6 +93,7 @@ impl Host {
                 receipts: false,
                 native_queue: false,
                 wake_up: false,
+                approval: false,
             },
         }
     }
