@@ -12,8 +12,21 @@ VERSION = SPEC["version"]
 LAUNCHERS = {"windows": "GuildRelay.cmd", "macos": "GuildRelay.command", "linux": "GuildRelay.sh"}
 ARCHES = ("x86_64", "aarch64")
 PLUGIN = Path("plugins/guild-relay")
+DESKTOP_ENV = [
+    "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_APP_TOOLS_CALLER_HOST_ID",
+    "CODEX_MCP_NODE_PATH", "CODEX_BROWSER_USE_NODE_PATH", "CODEX_ELECTRON_RESOURCES_PATH",
+    "CODEX_HOME", "USERPROFILE", "LOCALAPPDATA", "HOME",
+]
 ONBOARDING_SKILL = "skills/setup/SKILL.md"
 SKILL_FILES = ("skills/discord/SKILL.md", ONBOARDING_SKILL, "skills/setup/agents/openai.yaml")
+
+
+def desktop_overlay(server):
+    """Pass desktop paths through the Codex overlay without embedding their values."""
+    return {
+        "name": "guild-relay", "version": VERSION,
+        "mcpServers": {"guild-relay": {**server, "env_vars": DESKTOP_ENV}},
+    }
 
 
 def binary_target(data):
@@ -54,7 +67,7 @@ def verify_archive(path, system, arch):
     with zipfile.ZipFile(path) as package:
         expected = {".agents/plugins/marketplace.json", LAUNCHERS[system], executable}
         expected.update(f"{PLUGIN.as_posix()}/{name}" for name in (
-            "plugin.json", "mcp.json", "LICENSE", "THIRD-PARTY-NOTICES.txt",
+            "plugin.json", ".codex-plugin/plugin.json", "mcp.json", "LICENSE", "THIRD-PARTY-NOTICES.txt",
             "assets/logo.svg", "assets/logo-dark.svg",
             "schemas/observation.json", "schemas/subscription.json", *SKILL_FILES,
         ))
@@ -63,6 +76,11 @@ def verify_archive(path, system, arch):
         manifest = json.loads(package.read("plugins/guild-relay/plugin.json").decode("utf-8"))
         if manifest["version"] != VERSION or manifest["name"] != "guild-relay":
             raise ValueError("Unexpected plugin identity")
+        server = {"type": "stdio", "command": f"./bin/{binary}", "args": ["mcp"]}
+        mcp = json.loads(package.read("plugins/guild-relay/mcp.json").decode("utf-8"))
+        overlay = json.loads(package.read("plugins/guild-relay/.codex-plugin/plugin.json").decode("utf-8"))
+        if mcp.get("mcpServers") != {"guild-relay": server} or overlay != desktop_overlay(server):
+            raise ValueError("Invalid desktop server configuration")
         extension = manifest.get("extensions", {}).get("com.openai", {})
         if extension.get("onboardingSkill") != "./" + ONBOARDING_SKILL:
             raise ValueError("Invalid onboarding skill path")

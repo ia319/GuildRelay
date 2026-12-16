@@ -27,6 +27,7 @@ plugin = "plugins/guild-relay"
 expected = {
     ".agents/plugins/marketplace.json", launcher,
     f"{plugin}/LICENSE", f"{plugin}/plugin.json", f"{plugin}/mcp.json",
+    f"{plugin}/.codex-plugin/plugin.json",
     f"{plugin}/THIRD-PARTY-NOTICES.txt",
     f"{plugin}/assets/logo.svg", f"{plugin}/assets/logo-dark.svg",
     f"{plugin}/bin/{binary}", f"{plugin}/skills/discord/SKILL.md",
@@ -100,6 +101,13 @@ with zipfile.ZipFile(archive) as package:
 manifest = json.loads((market / plugin / "mcp.json").read_text(encoding="utf-8"))
 server = manifest["mcpServers"]["guild-relay"]
 assert server["command"] == f"./bin/{binary}"
+overlay = json.loads((market / plugin / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+assert overlay["version"] == version
+desktop = overlay["mcpServers"]["guild-relay"]
+paths = desktop.pop("env_vars")
+assert desktop == server
+assert {"CODEX_APP_TOOLS_PIPE_PATH", "CODEX_MCP_NODE_PATH"}.issubset(paths)
+assert "CODEX_THREAD_ID" not in paths and "GUILD_RELAY_READER" not in paths
 executable = market / plugin / server["command"]
 if sys.platform == "linux":
     libraries = subprocess.check_output(["readelf", "-d", executable], encoding="utf-8")

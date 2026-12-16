@@ -16,7 +16,8 @@ import release
 import signing
 
 
-def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None, setup="./skills/setup/SKILL.md"):
+def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None, setup="./skills/setup/SKILL.md",
+            extra_env=None):
     windows = system == "windows"
     arm = (machine or arch) == "aarch64"
     if windows:
@@ -33,7 +34,13 @@ def fixture(directory, system, arch, *, version=artifacts.VERSION, machine=None,
             "name": "guild-relay", "version": version,
             "extensions": {"com.openai": {"onboardingSkill": setup}},
         }))
-        for name in ("LICENSE", "mcp.json", "THIRD-PARTY-NOTICES.txt", "skills/discord/SKILL.md",
+        server = {"type": "stdio", "command": "./bin/guild-relay" + (".exe" if windows else ""), "args": ["mcp"]}
+        package.writestr(plugin + "mcp.json", json.dumps({"mcpServers": {"guild-relay": server}}))
+        overlay = artifacts.desktop_overlay(server)
+        if extra_env:
+            overlay["mcpServers"]["guild-relay"]["env_vars"] = [*artifacts.DESKTOP_ENV, extra_env]
+        package.writestr(plugin + ".codex-plugin/plugin.json", json.dumps(overlay))
+        for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "skills/discord/SKILL.md",
                      "skills/setup/SKILL.md", "skills/setup/agents/openai.yaml",
                      "assets/logo.svg", "assets/logo-dark.svg",
                      "schemas/observation.json", "schemas/subscription.json"):
@@ -71,6 +78,11 @@ class ReleaseTests(unittest.TestCase):
         path = fixture(self.root, "linux", "aarch64", setup="./skills/discord/SKILL.md")
         with self.assertRaisesRegex(ValueError, "onboarding skill"):
             artifacts.verify_archive(path, "linux", "aarch64")
+
+    def test_desktop_overlay_cannot_import_an_ambient_identity(self):
+        path = fixture(self.root, "windows", "x86_64", extra_env="CODEX_THREAD_ID")
+        with self.assertRaisesRegex(ValueError, "desktop server"):
+            artifacts.verify_archive(path, "windows", "x86_64")
 
     def test_valid_checksum_cannot_hide_wrong_target_version_or_extra_file(self):
         for override in ({"version": "9.9.9"}, {"machine": "x86_64"}, {}):

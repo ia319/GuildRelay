@@ -88,7 +88,7 @@ def verify(base):
 
     # Model an upgrade from a local package that had only the Discord skill.
     source = base / "local marketplace"
-    shutil.copytree(MARKET, source, ignore=shutil.ignore_patterns("setup"))
+    shutil.copytree(MARKET, source, ignore=shutil.ignore_patterns("setup", ".codex-plugin"))
     previous = source / FOLDER
     manifest = previous / "plugin.json"
     metadata = json.loads(manifest.read_text(encoding="utf-8"))

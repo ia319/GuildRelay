@@ -9,7 +9,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from artifacts import (
-    LAUNCHERS, PLUGIN, ROOT, SKILL_FILES, SPEC, VERSION, archive_name, binary_target, checksum, verify_archive,
+    LAUNCHERS, PLUGIN, ROOT, SKILL_FILES, SPEC, VERSION, archive_name, binary_target, checksum,
+    desktop_overlay, verify_archive,
 )
 from notices import notices
 
@@ -84,6 +85,7 @@ def marketplace_files(binary, manifests):
         Path(".agents/plugins/marketplace.json"): index,
         Path(LAUNCHER): launcher,
         PLUGIN / "plugin.json": manifest,
+        PLUGIN / ".codex-plugin/plugin.json": desktop_overlay(mcp["mcpServers"]["guild-relay"]),
         PLUGIN / "mcp.json": mcp,
         PLUGIN / "LICENSE": (ROOT / "LICENSE").read_text(encoding="utf-8"),
         PLUGIN / "THIRD-PARTY-NOTICES.txt": notices(manifests),
