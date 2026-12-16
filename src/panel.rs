@@ -3,6 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 const URI: &str = "ui://guild-relay/panel.html";
+pub(crate) const MANAGER: &str = "ui://guild-relay/manager.html";
 const MIME: &str = "text/html;profile=mcp-app";
 
 pub(crate) fn tool() -> Value {
@@ -17,12 +18,13 @@ pub(crate) fn tool() -> Value {
     })
 }
 
-pub(crate) fn resource() -> Value {
-    json!({"uri":URI,"name":"GuildRelay","mimeType":MIME})
+pub(crate) fn resources() -> Value {
+    json!({"resources":[{"uri":URI,"name":"GuildRelay","mimeType":MIME},
+        {"uri":MANAGER,"name":"GuildRelay subscriptions","mimeType":MIME}]})
 }
 
 pub(crate) fn read(uri: &Value) -> Option<Value> {
-    if uri != URI {
+    if uri != URI && uri != MANAGER {
         return None;
     }
     let html = include_str!("../ui/index.html")
@@ -30,9 +32,13 @@ pub(crate) fn read(uri: &Value) -> Option<Value> {
         .replace("/* styles */", include_str!("../ui/styles.css"))
         .replace("/* bridge */", include_str!("../ui/bridges/mcp-apps.js"))
         .replace("__GUILD_RELAY_VERSION__", env!("CARGO_PKG_VERSION"))
-        .replace("/* editor */", "")
+        .replace(
+            "__GUILD_RELAY_VIEW__",
+            if uri == MANAGER { "global" } else { "thread" },
+        )
+        .replace("/* editor */", include_str!("../ui/editor.js"))
         .replace("/* app */", include_str!("../ui/app.js"));
-    Some(json!({"contents":[{"uri":URI,"mimeType":MIME,"text":html}]}))
+    Some(json!({"contents":[{"uri":uri,"mimeType":MIME,"text":html}]}))
 }
 
 #[derive(Default)]

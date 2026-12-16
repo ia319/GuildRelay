@@ -68,7 +68,10 @@ def check_installed_plugin(codex, base, env, source):
     panel = relay["tools"]["guild_relay_panel"]
     assert panel["title"] == "GuildRelay"
     assert panel["_meta"]["ui"]["resourceUri"] == "ui://guild-relay/panel.html"
-    assert panel["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}, {"type": "thread"}]
+    assert panel["_meta"]["openai/ui"]["entrypoints"] == [{"type": "thread"}]
+    manager = relay["tools"]["guild_relay_manager"]
+    assert manager["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}]
+    assert manager["_meta"]["ui"]["visibility"] == ["app"]
     setup = detail["onboardingSkill"]
     assert setup and setup["enabled"] and setup["name"] == "guild-relay:setup"
     assert setup["interface"]["displayName"] == "Set up GuildRelay"

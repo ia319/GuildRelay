@@ -37,7 +37,7 @@ pub(super) struct Approval {
     pub call: Value,
     pub id: String,
     pub expires: Instant,
-    caller: String,
+    requester: super::Caller,
     bot: Id,
     user: Id,
     start: bool,
@@ -48,9 +48,10 @@ impl Approval {
     pub fn prepare(
         rt: &Runtime,
         call: &Value,
-        caller: &str,
+        requester: &super::Caller,
         mut args: Value,
     ) -> Result<(Self, String)> {
+        let caller = requester.scope()?.ok_or(Error::Denied)?;
         let op = args.as_object_mut().ok_or(Error::Invalid)?.remove("op");
         let (intent, start, description) = if op == Some(json!("request_delivery")) {
             let change: Change = serde_json::from_value(args)?;
@@ -122,8 +123,13 @@ impl Approval {
         } else {
             "Save stopped"
         };
+        let surface = if matches!(requester, super::Caller::Sidebar(_)) {
+            "sidebar"
+        } else {
+            "conversation"
+        };
         let prompt = format!(
-            "GuildRelay · {action}\nBot {} · user {} · requester {}\nAutomatic delivery may wake the destination and insert revisions. Check its read-only access, disabled network and restricted tools. The host cannot verify these settings.\n{description}",
+            "GuildRelay · {action} ({surface})\nBot {} · user {} · requester {}\nAutomatic delivery may wake the destination and insert revisions. Check its read-only access, disabled network and restricted tools. The host cannot verify these settings.\n{description}",
             rt.account.bot,
             rt.account.user,
             json!(caller)
@@ -136,7 +142,7 @@ impl Approval {
             Self {
                 call: call.clone(),
                 id,
-                caller: caller.into(),
+                requester: requester.clone(),
                 bot: rt.account.bot,
                 user: rt.account.user,
                 start,
@@ -164,8 +170,9 @@ impl Approval {
         {
             return Err(Error::Denied);
         }
+        let caller = self.requester.scope()?.ok_or(Error::Denied)?;
         let mut saved = match self.intent {
-            Intent::Manage(command) => return command.execute(rt, &self.caller, grants),
+            Intent::Manage(command) => return command.execute(rt, &self.requester, grants),
             Intent::Create {
                 spec,
                 existing: None,
@@ -198,12 +205,7 @@ impl Approval {
         };
         let mut result = json!({"status":"approved","state":"stopped"});
         if self.start {
-            match rt.control_with_origin(
-                &saved.id,
-                saved.version,
-                Control::Start,
-                Some(&self.caller),
-            ) {
+            match rt.control_with_origin(&saved.id, saved.version, Control::Start, Some(caller)) {
                 Ok(active) => saved = active,
                 Err(error) => {
                     result["status"] = json!("start_failed");
@@ -213,7 +215,7 @@ impl Approval {
         }
         result["state"] = json!(saved.state);
         // An explicit one-operation grant never grants the requester read access.
-        if saved.spec.conversation == self.caller {
+        if saved.spec.conversation == caller {
             result["id"] = json!(saved.id);
             result["version"] = json!(saved.version);
         }

@@ -208,8 +208,20 @@ fn embedded_discovery_never_exposes_credential_entry() {
     let tool = &replies[1]["result"]["tools"][1];
     assert_eq!(
         tool["_meta"]["openai/ui"]["entrypoints"],
-        json!([{"type":"global"},{"type":"thread"}])
+        json!([{"type":"thread"}])
     );
+    let manager = &replies[1]["result"]["tools"][2];
+    assert_eq!(manager["name"], "guild_relay_manager");
+    assert_eq!(manager["_meta"]["ui"]["visibility"], json!(["app"]));
+    assert_eq!(
+        manager["_meta"]["openai/ui"]["entrypoints"],
+        json!([{"type":"global"}])
+    );
+    assert_eq!(
+        manager["_meta"]["ui"]["resourceUri"],
+        replies[2]["result"]["resources"][1]["uri"]
+    );
+    assert!(manager["inputSchema"].get("required").is_none());
     assert_eq!(
         tool["_meta"]["ui"]["resourceUri"],
         replies[2]["result"]["resources"][0]["uri"]
@@ -283,7 +295,11 @@ fn tools_only_hosts_discover_both_entrypoints_before_falling_back_on_open() {
     );
     assert_eq!(
         panel["_meta"]["openai/ui"]["entrypoints"],
-        json!([{"type":"global"},{"type":"thread"}])
+        json!([{"type":"thread"}])
+    );
+    assert_eq!(
+        tools[2]["_meta"]["openai/ui"]["entrypoints"],
+        json!([{"type":"global"}])
     );
     assert_eq!(
         replies[3]["result"]["structuredContent"]["reason"],

@@ -52,7 +52,17 @@ function show(title, ...children) {
 
 async function request(op, fields = {}) {
   const response = await bridge.send({ op, ...fields });
-  if (response.status === "error" || (op !== "status" && response.status === "needs_user_action")) {
+  if (!bridge.local && (response.status === "cancelled" || response.status === "expired")) {
+    throw new Error("Approval " + response.status + ". No changes made.");
+  }
+  if (response.reason === "host_approval_unavailable") {
+    throw new Error("This host cannot show approval forms. Use a form-capable session or open GuildRelay locally.");
+  }
+  if (response.status === "error" || response.status === "partial" || (op !== "status" && response.status === "needs_user_action")) {
+    if (response.results) {
+      const errors = response.results.filter(item => item.status === "error");
+      throw new Error(errors.length + " of " + response.results.length + " failed. " + errors[0].reason);
+    }
     throw new Error(response.next_action || response.reason || "Request failed. Refresh and try again.");
   }
   return response;
@@ -60,6 +70,11 @@ async function request(op, fields = {}) {
 
 async function connect() {
   sheet.close();
+  if (bridge.global && snapshot?.management === false) {
+    await request("manage", {action:"authorize"});
+    await refresh();
+    return;
+  }
   if (!bridge.local) {
     const result = await request("open_local");
     notice(result.window === "already_open" ? "Check the existing local window." : "Continue in the local window.");
@@ -115,7 +130,16 @@ function reference(sub) {
 }
 
 async function change(op, sub, fields) {
-  await request(op, { ...reference(sub), ...fields });
+  const ref = reference(sub);
+  if (bridge.global && ["start","stop","pause","resume"].includes(op)) {
+    await request("manage", {action:"control", operation:op, items:[ref]});
+  } else if (!bridge.local && ["unsubscribe","clear","resolve","recover"].includes(op)) {
+    const action = op === "resolve" ? (fields?.receipt ? "confirm" : "retry") :
+      op === "unsubscribe" ? "remove" : op;
+    await request("manage", {action, ...ref});
+  } else {
+    await request(op, { ...ref, ...fields });
+  }
   sheet.close();
   await refresh();
 }
@@ -163,13 +187,14 @@ function deliveryConsent(mode) {
     : "Allow GuildRelay to wake this conversation and send Discord updates, including corrections during a turn. Verify that the destination is read-only, has networking disabled and uses restricted tools. Desktop tools cannot check these settings.";
 }
 
-function detail({ subscription: sub, pending, owned_here, pending_range, host }) {
+function detail({ subscription: sub, pending, owned_here, pending_range, host, listener }) {
   const panel = node("section", null, "surface stack");
   const delivery = sub.spec.config.delivery;
   const mode = delivery.mode === "batch" ? "Every " + delivery.interval_seconds + "s" : modes[delivery.mode];
   panel.append(node("h2", sub.collection ? "Collection only" : "Delivery"),
     node("div", (sub.collection ? "Delivery suspended" : mode) + " · " + pending + " pending"));
-  if (sub.collection) {
+  if (listener && listener !== "inactive") panel.append(node("small", "Listener · " + listener.replaceAll("_", " ")));
+  if (sub.collection && !bridge.global) {
     panel.append(node("p", "Stops at " + new Date(sub.collection.until).toLocaleString()
       + " or " + sub.collection.max_records + " records. No automatic delivery."));
   }
@@ -179,24 +204,37 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host })
   if (sub.last_delivery) panel.append(node("small", "Last delivery · " + new Date(sub.last_delivery).toLocaleString()));
   if (sub.gap) panel.append(node("p", "Some updates may be missing. Check channel history.", "blocked"));
   if (host === null) panel.append(node("p", "Unsupported destination. Review retained data locally or create a new binding.", "blocked"));
-  if ((sub.state === "listening" && !sub.collection) ||
+  if ((!bridge.global && sub.state === "listening" && !sub.collection) ||
       (bridge.local && host === null && sub.state === "stopped" && !sub.reason && delivery.mode === "on_demand")) {
     panel.append(button("Read pending", () => inspect(sub, false)));
   }
   if (sub.spec.selection?.allow_history && !sub.collection) {
     panel.append(button("View history", () => inspect(sub, true)));
   }
-  const config = node("details");
-  config.append(node("summary", "Approved settings"), node("pre", JSON.stringify(sub.spec, null, 2)));
-  panel.append(config);
-  if (!bridge.local) return panel;
-  if (host !== null && !sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
+  if (bridge.global) {
+    panel.append(button("View settings", async () => {
+      const {spec} = await request("manage", {action:"details", ...reference(sub)});
+      show("Approved settings", node("pre", JSON.stringify(spec, null, 2)));
+    }));
+  } else {
+    const config = node("details");
+    config.append(node("summary", "Approved settings"), node("pre", JSON.stringify(sub.spec, null, 2)));
+    panel.append(config);
+  }
+  if (!bridge.local) panel.append(button("Check delivery", async () => {
+    const report = await request("manage", {action:"diagnose", ...reference(sub)});
+    show("Delivery check", node("p", "Listener · " + report.listener.replaceAll("_"," ")),
+      node("p", "Destination · " + report.target.replaceAll("_"," ")),
+      node("p", report.source.visible ? "Discord access verified." : report.source.reason),
+      node("p", "Last local event · " + (report.last_intake || "unknown").replaceAll("_"," ")));
+  }));
+  if (bridge.local && host !== null && !sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
     panel.append(button("Timed collection", () => collect(sub)));
   }
   if (sub.state === "listening") return panel;
   if (sub.in_flight) {
     panel.append(node("p", "Check the destination before resolving this uncertain delivery."),
-      node("pre", JSON.stringify(sub.in_flight, null, 2)),
+      ...(bridge.global ? [] : [node("pre", JSON.stringify(sub.in_flight, null, 2))]),
       button("Confirm delivered", () => confirmChange("Confirm delivered", "Mark this exact receipt delivered?",
         () => change("resolve", sub, {receipt: sub.in_flight}))),
       button("Keep pending", () => confirmChange("Keep pending", "The next delivery could duplicate the earlier attempt.",
@@ -212,7 +250,10 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host })
         button("Verify and allow restart", () => change("recover", sub), "primary"));
     }));
   }
-  if (host !== null && sub.state === "stopped") panel.append(button("Edit subscription", () => edit(sub)));
+  if (host !== null && sub.state === "stopped") panel.append(button("Edit subscription", async () => {
+    const spec = bridge.global ? (await request("manage", {action:"details", ...reference(sub)})).spec : sub.spec;
+    edit({...sub, spec});
+  }));
   panel.append(node("small", "Saved inboxes have no automatic expiry. Clearing local data leaves copies at the destination."),
     button("Clear local data", () => confirmChange("Clear local data",
       "Discard retained messages and pending work for this subscription?", () => change("clear", sub))),
@@ -226,8 +267,24 @@ function render(rows) {
   const list = el("list");
   const controls = el("controls");
   controls.replaceChildren();
-  controls.append(bridge.local ? button("New subscription", () => edit(), "primary")
-    : button("Open locally", connect, "primary"));
+  controls.append(button("New subscription", () => edit(), "primary"));
+  if (bridge.global) {
+    if (rows.some(row => row.subscription.state === "listening")) {
+      controls.append(button("Stop all", () => confirmChange("Stop all",
+        "Stop all subscriptions for " + snapshot.bot + "?", async () => {
+          try {
+            await request("manage", {action:"control", operation:"stop", all:true});
+          } finally {
+            sheet.close();
+            await refresh();
+          }
+        })));
+    }
+    controls.append(button("End access", async () => {
+      await request("manage", {action:"revoke"});
+      await refresh();
+    }, "link"));
+  }
   list.replaceChildren();
   if (!rows.length) {
     list.append(node("p", "No subscriptions yet.", "surface empty"));
@@ -283,6 +340,18 @@ async function refresh() {
   refreshing = request("status");
   try {
     const data = await refreshing;
+    if (bridge.global && data.management === true) {
+      // The management list omits original settings and content. Load them
+      // only when the user explicitly inspects a selected subscription.
+      data.subscriptions = data.subscriptions.map(row => ({
+        listener:row.listener, pending:row.pending, subscription:{
+          ...row, in_flight:row.uncertain, collection:row.collecting,
+          spec:{guild:row.guild,channel:row.channel,conversation:row.destination,
+            config:{delivery:{mode:row.mode,interval_seconds:row.interval_seconds}}}
+        }
+      }));
+    }
+    const gated = bridge.global && data.management === false;
     const ready = Boolean(data.subscriptions);
     const locked = data.reason === "credential_store_unavailable";
     const invalid = data.reason === "invalid_saved_connection";
@@ -308,19 +377,33 @@ async function refresh() {
       el("setupHint").textContent = "Remove the invalid credential locally before saving a new connection. Encrypted subscriptions stay on this PC.";
       if (bridge.local) el("connectLabel").textContent = "Use a temporary session";
     }
+    if (gated) {
+      el("setupTitle").textContent = "Manage subscriptions";
+      el("setupHint").textContent = "Review subscriptions across conversations for " + data.bot +
+        ". Approve 15 minutes of management access in Codex.";
+      el("connectLabel").textContent = "Request access";
+      el("setup").querySelector("details").hidden = true;
+    }
+    if (bridge.global && !ready && sheet.open) sheet.close();
     el("setup").hidden = ready;
-    el("privacy").hidden = ready || noTarget;
+    el("privacy").hidden = ready || noTarget || gated;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
     el("account").hidden = !ready || !bridge.local;
     el("connection").dataset.state = ready ? data.connection : "offline";
-    el("connection").textContent = ready ? data.bot + " · " + data.connection :
+    el("connection").textContent = gated || (bridge.global && ready) ? data.bot :
+      ready ? data.bot + " · " + data.connection :
       noTarget ? "No conversation selected" : locked ? "Access unavailable" : "Disconnected";
     el("lifetime").textContent = ready ? (bridge.local ? "Closing this window stops listeners started here."
       : "Listeners started here stop when the host session ends. Closing this view leaves the host running.") : "";
     if (JSON.stringify(snapshot) !== JSON.stringify(data)) {
       snapshot = data;
-      render(data.subscriptions || []);
+      if (ready) render(data.subscriptions);
+      else {
+        selected = undefined;
+        el("controls").replaceChildren();
+        el("list").replaceChildren();
+      }
     }
   } catch (error) {
     el("connection").dataset.state = "offline";

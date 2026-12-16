@@ -16,10 +16,11 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Caller {
     Local,
     Agent(Option<String>),
+    Sidebar(Option<String>),
 }
 
 impl Caller {
@@ -30,11 +31,11 @@ impl Caller {
     fn scope(&self) -> Result<Option<&str>> {
         match self {
             Self::Local => Ok(None),
-            Self::Agent(Some(thread)) => {
+            Self::Agent(Some(thread)) | Self::Sidebar(Some(thread)) => {
                 Host::resolve(thread)?;
                 Ok(Some(thread))
             }
-            Self::Agent(None) => Err(Error::Denied),
+            Self::Agent(None) | Self::Sidebar(None) => Err(Error::Denied),
         }
     }
 }
@@ -102,9 +103,9 @@ fn dispatch_request(
         // An explicit launcher restriction wins over a temporary grant.
         let enabled = match std::env::var("GUILD_RELAY_DISCOVERY") {
             Ok(value) => value == "1",
-            Err(std::env::VarError::NotPresent) => runtime.as_ref().is_some_and(|rt| {
-                scope.is_some_and(|caller| grants.iter().any(|g| g.matches(rt, caller)))
-            }),
+            Err(std::env::VarError::NotPresent) => runtime
+                .as_ref()
+                .is_some_and(|rt| grants.iter().any(|g| g.matches(rt, caller))),
             _ => false,
         };
         if !enabled {
@@ -388,7 +389,7 @@ fn tool() -> Value {
             "all":{"type":"boolean","description":"With manage control only. Select all of the current bot's subscriptions instead of items."},
             "item":{"type":"object","required":["id","version"],"additionalProperties":false,"properties":{"id":{"type":"string"},"version":{"type":"integer"}},"description":"Exact reference for manage edit with spec. For diagnose, details, recover, retry, confirm, clear or remove use id and version directly."},
             "items":{"type":"array","items":{"type":"object","required":["id","version"],"additionalProperties":false,"properties":{"id":{"type":"string"},"version":{"type":"integer"}}},"description":"Select subscriptions by ID and version from manage list."},
-            "op":{"type":"string","enum":["open_local","manage","request_delivery","status","list","guilds","channels","threads","preview","apply","start","stop","pause","resume","interval","read","ack","history","attachment"]},
+            "op":{"type":"string","enum":["open_local","source","manage","request_delivery","status","list","guilds","channels","threads","preview","apply","start","stop","pause","resume","interval","read","ack","history","attachment"]},
             "guild":{"type":"string","pattern":"^[1-9][0-9]{0,19}$","description":"Discord server ID. Required for channels and threads."},
             "channel":{"type":"string","pattern":"^[1-9][0-9]{0,19}$","description":"Optional parent channel ID for threads only."},
             "after":{"type":"string","pattern":"^[1-9][0-9]{0,19}$","description":"Continue the same directory query with next_after."},
@@ -481,11 +482,52 @@ impl McpSession {
                 Err(e) => failure(e),
             };
         }
+        if args["op"] == "source" && target.is_some() {
+            return match args["link"]
+                .as_str()
+                .ok_or(Error::Invalid)
+                .and_then(crate::history::discord_link)
+            {
+                Ok((guild, channel, message)) => {
+                    json!({"status":"ok","guild":guild,"channel":channel,"message":message})
+                }
+                Err(e) => failure(e),
+            };
+        }
+        if args["op"] == "status" && matches!(caller, Caller::Sidebar(_)) {
+            return reply(self.sidebar_status(runtime, caller));
+        }
         let result = dispatch_request(runtime, caller, args, &self.grants);
         if runtime.is_none() {
             self.grants.clear();
         }
         reply(result)
+    }
+
+    // Rendering or refreshing the landing page must never start monitoring,
+    // prompt for permission, or leak a grant into a model call from the same tab.
+    fn sidebar_status(&mut self, runtime: &mut Option<Runtime>, caller: &Caller) -> Result<Value> {
+        if caller.scope().is_err() {
+            return Ok(handoff("missing_host_identity", "select_conversation"));
+        }
+        if runtime
+            .as_ref()
+            .is_none_or(|rt| !matches!(rt.current_credentials(), Ok(true)))
+        {
+            self.grants.clear();
+            let status = request(runtime, caller, json!({"op":"status"}))?;
+            if runtime.is_none() {
+                return Ok(status);
+            }
+        }
+        let rt = runtime.as_mut().ok_or(Error::Denied)?;
+        if !self.grants.iter().any(|g| g.matches(rt, caller)) {
+            return Ok(json!({"status":"ok","bot":rt.account.name,"management":false}));
+        }
+        let mut summary = management::Command::List {}.execute(rt, caller, &mut self.grants)?;
+        summary["management"] = json!(true);
+        summary["hosts"] = json!(Host::ALL.map(Host::capabilities));
+        Ok(summary)
     }
 
     fn ask(
@@ -519,8 +561,8 @@ impl McpSession {
             }
         }
         let rt = runtime.as_mut().ok_or(Error::Denied)?;
-        let (pending, message) = Approval::prepare(rt, id, address, args)?;
-        let authorized = self.grants.iter().any(|grant| grant.matches(rt, address));
+        let (pending, message) = Approval::prepare(rt, id, caller, args)?;
+        let authorized = self.grants.iter().any(|grant| grant.matches(rt, caller));
         if !pending.needs_confirmation(authorized) {
             return Ok(tool_reply(id, pending.approve(rt, &mut self.grants)?));
         }
@@ -646,7 +688,7 @@ impl McpSession {
                 "serverInfo":{"name":"guild-relay","version":env!("CARGO_PKG_VERSION")}})
             }
             Some("ping") => json!({}),
-            Some("resources/list") => json!({"resources":[crate::panel::resource()]}),
+            Some("resources/list") => crate::panel::resources(),
             Some("resources/read") => {
                 let Some(result) = crate::panel::read(&params["uri"]) else {
                     return Some(
@@ -655,14 +697,28 @@ impl McpSession {
                 };
                 result
             }
-            Some("tools/list") => json!({"tools":[tool(),hosts::panel_tool()]}),
+            Some("tools/list") => {
+                let agent = tool();
+                let manager = hosts::manager_tool(agent["inputSchema"].clone());
+                json!({"tools":[agent,hosts::panel_tool(),manager]})
+            }
             Some("tools/call")
-                if params["name"] == "guild_relay" || params["name"] == "guild_relay_panel" =>
+                if matches!(
+                    params["name"].as_str(),
+                    Some("guild_relay" | "guild_relay_panel" | "guild_relay_manager")
+                ) =>
             {
                 let args = &params["arguments"];
-                let caller =
-                    Caller::Agent(hosts::request_target(params, caller.scope().ok().flatten()));
-                let value = if params["name"] == "guild_relay_panel" {
+                let thread = hosts::request_target(params, caller.scope().ok().flatten());
+                let sidebar = params["name"] == "guild_relay_manager";
+                let caller = if sidebar {
+                    Caller::Sidebar(thread)
+                } else {
+                    Caller::Agent(thread)
+                };
+                let value = if sidebar && (args.is_null() || args == &json!({})) {
+                    json!({"status":"ok","view":"embedded"})
+                } else if params["name"] == "guild_relay_panel" {
                     if args.is_null() || args == &json!({}) {
                         self.panel.open(false, caller.scope().ok().flatten())
                     } else {
@@ -1012,6 +1068,42 @@ mod tests {
         assert_eq!(
             session.rpc(&mut r, &caller, packet).unwrap()["result"]["isError"],
             true
+        );
+    }
+
+    #[test]
+    fn sidebar_and_model_permissions_are_separate_even_in_the_same_thread() {
+        let mut runtime = Some(Runtime::open(Account::synthetic(), true).unwrap());
+        let mut session = McpSession {
+            forms: true,
+            ..Default::default()
+        };
+        let origin = Caller::Agent(None);
+        let call = |name: &str, args: Value| {
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"_meta":{"threadId":"shared"},"arguments":args}})
+        };
+        let status = call("guild_relay_manager", json!({"op":"status"}));
+        let before = session.rpc(&mut runtime, &origin, status.clone()).unwrap();
+        assert_eq!(before["result"]["structuredContent"]["management"], false);
+        assert!(
+            before["result"]["structuredContent"]
+                .get("subscriptions")
+                .is_none()
+        );
+        let grant = call(
+            "guild_relay_manager",
+            json!({"op":"manage","action":"authorize"}),
+        );
+        let prompt = session.rpc(&mut runtime, &origin, grant).unwrap();
+        let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"allow":true}}});
+        session.rpc(&mut runtime, &origin, accept).unwrap();
+        let ready = session.rpc(&mut runtime, &origin, status).unwrap();
+        assert_eq!(ready["result"]["structuredContent"]["management"], true);
+        let model = call("guild_relay", json!({"op":"manage","action":"list"}));
+        assert_eq!(
+            session.rpc(&mut runtime, &origin, model).unwrap()["method"],
+            "elicitation/create"
         );
     }
 

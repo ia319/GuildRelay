@@ -27,6 +27,21 @@ function group(parent, title) {
   return box;
 }
 
+// Directory calls are paged for agent clients. Keep the picker bounded and
+// accept exact links even when discovery is disabled or incomplete.
+async function directory(op, fields = {}) {
+  const values = [];
+  let after, partial = false;
+  do {
+    const page = await request(op, {...fields, after, limit:100});
+    values.push(...page[op]);
+    after = page.next_after;
+    partial ||= page.partial;
+  } while (after && values.length < 500);
+  if (after || partial) notice("Some results are missing. Paste an exact Discord link instead.");
+  return values;
+}
+
 function edit(sub) {
   const original = sub?.spec || {};
   const config = original.config || {};
@@ -64,7 +79,12 @@ function edit(sub) {
       channel.disabled = true;
       if (!id) return;
       try {
-        const result = await request("channels", { guild: id });
+        const result = bridge.local ? await request("channels", {guild:id}) :
+          {channels:await directory("channels", {guild:id})};
+        if (!bridge.local && form.isConnected && id === guild.value) {
+          try { result.threads = await directory("threads", {guild:id}); }
+          catch { result.partial = true; }
+        }
         if (!form.isConnected || id !== guild.value) return;
         for (const item of result.channels) {
           channel.add(new Option("#" + item.name, item.id));
@@ -78,30 +98,34 @@ function edit(sub) {
         if (form.isConnected && id === guild.value) notice(error.message);
       }
     };
-    destination = field(target, "Destination", "", { "": "Choose a conversation" });
-    const load = button("Find recent conversations", async () => {
-      const result = await request("targets");
-      destination.replaceChildren(new Option("Choose a conversation", ""));
-      for (const item of result.targets) {
-        destination.add(new Option((item.name || item.cwd || "Conversation") + " · " + item.id, item.id));
-      }
-      if (!result.targets.length) notice("No open conversations found. Open a restricted analysis conversation first.");
-    }, "link");
-    if (discoverable.length) target.append(load);
-    manual = field(target, "Or enter an ID or reader alias", null);
-    manual.placeholder = ["Conversation ID", ...hosts.filter(h => h.prefix).map(h => h.prefix + "alias")].join(" or ");
-    manual.value = original.conversation || "";
-    destination.onchange = () => { if (destination.value) manual.value = ""; syncMode(); };
-    manual.oninput = () => { destination.value = ""; syncMode(); };
+    if (!bridge.local && !bridge.global) {
+      target.append(node("small", "Destination · This conversation"));
+    } else {
+      destination = field(target, "Destination", "", { "": "Choose a conversation" });
+      const load = button("Find recent conversations", async () => {
+        const result = bridge.local ? await request("targets") : await request("manage", {action:"targets"});
+        destination.replaceChildren(new Option("Choose a conversation", ""));
+        for (const item of result.targets) {
+          destination.add(new Option((item.name || item.cwd || "Conversation") + " · " + item.id, item.id));
+        }
+        if (!result.targets.length) notice("No open conversations found. Open a restricted analysis conversation first.");
+      }, "link");
+      if (discoverable.length) target.append(load);
+      manual = field(target, bridge.local ? "Or enter an ID or reader alias" : "Or paste a conversation link or ID", null);
+      manual.placeholder = ["Conversation ID", ...hosts.filter(h => h.prefix).map(h => h.prefix + "alias")].join(" or ");
+      manual.value = original.conversation || "";
+      destination.onchange = () => { if (destination.value) manual.value = ""; syncMode(); };
+      manual.oninput = () => { destination.value = ""; syncMode(); };
+    }
   }
   const mode = field(form, "Delivery", delivery.mode || "batch", modes);
   const seconds = field(form, "Batch interval in seconds", delivery.interval_seconds || 30);
   const hint = node("small");
   form.append(hint);
-  const conversation = () => sub ? original.conversation : destination.value || manual.value.trim();
+  const conversation = () => sub ? original.conversation : destination ? destination.value || manual.value.trim() : "current";
   function syncMode() {
     const address = conversation();
-    const host = hosts.find(h => h.prefix ? address.startsWith(h.prefix) : !address.includes(":"));
+    const host = hosts.find(h => h.prefix ? address.startsWith(h.prefix) : !address.includes(":") || address.includes("://"));
     mode.disabled = !host?.automatic;
     if (mode.disabled) mode.value = "on_demand";
     seconds.parentNode.hidden = mode.value !== "batch";
@@ -200,6 +224,15 @@ function edit(sub) {
       for (const control of actions.children) control.disabled = true;
       let result;
       try {
+        if (!bridge.local) {
+          result = sub ? await request("manage", {action:"edit", item:reference(sub), spec:checked.spec}) :
+            await request("apply", {spec:checked.spec, start});
+          selected = result.id;
+          sheet.close();
+          await refresh();
+          if (result.status === "start_failed") notice("Saved, but monitoring did not start. " + result.reason);
+          return;
+        }
         result = await request("apply", { spec: checked.spec, ...(sub ? reference(sub) : {}) });
       } finally {
         for (const control of actions.children) control.disabled = false;
@@ -213,8 +246,9 @@ function edit(sub) {
       }
     };
     actions.append(button("Back", () => show(title, form)),
-      button("Save stopped", () => save(false)), button("Save and start", () => save(true), "primary"));
-    show("Approve subscription", node("h3", "#" + checked.source.name + " → " + to),
+      button("Save stopped", () => save(false)));
+    if (!sub || bridge.local) actions.append(button("Save and start", () => save(true), "primary"));
+    show("Approve subscription", node("h3", "#" + (checked.source?.name || from.channel) + " → " + checked.spec.conversation),
       node("p", deliveryConsent(checked.spec.config.delivery.mode)),
       node("pre", JSON.stringify(checked.spec, null, 2)), actions);
     if (sub) actions.before(node("p", "Saved messages stay in the inbox. If pending messages conflict with these settings, the edit will stop for review.", "blocked"));
@@ -222,7 +256,17 @@ function edit(sub) {
   form.append(preview);
   form.onsubmit = event => { event.preventDefault(); preview.click(); };
   show(title, form);
-  if (!sub) request("guilds").then(result => {
+  if (!sub && !bridge.local) {
+    const browse = button("Browse Discord", async () => {
+      const servers = await directory("guilds");
+      guild.replaceChildren(new Option("Select server", ""));
+      for (const server of servers) guild.add(new Option(server.name, server.id));
+      guild.disabled = Boolean(link.value.trim());
+      if (!servers.length) notice("No shared servers. Check Discord access.");
+    }, "link");
+    source.insertBefore(browse, guild.parentNode);
+  }
+  if (!sub && bridge.local) request("guilds").then(result => {
     for (const [id, name] of result.guilds) guild.add(new Option(name, id));
     if (!result.guilds.length && form.isConnected) notice("No shared servers. Check bot installation and account access.");
   }).catch(error => { if (form.isConnected) notice(error.message); });

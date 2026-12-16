@@ -1,5 +1,6 @@
 //! Management is a projection over one subscriber's bot. Content operations
 //! always go through the caller's original conversation scope.
+use super::Caller;
 use crate::{
     hosts,
     message::Id,
@@ -17,15 +18,15 @@ use std::{
 const ACCESS_MINUTES: u64 = 15;
 
 pub(super) struct Access {
-    caller: String,
+    requester: Caller,
     user: Id,
     bot: Id,
     until: Instant,
 }
 
 impl Access {
-    pub fn matches(&self, rt: &Runtime, caller: &str) -> bool {
-        self.caller == caller
+    pub fn matches(&self, rt: &Runtime, requester: &Caller) -> bool {
+        &self.requester == requester
             && self.user == rt.account.user
             && self.bot == rt.account.bot
             && self.until > Instant::now()
@@ -279,9 +280,10 @@ impl Command {
     pub fn execute(
         self,
         rt: &mut Runtime,
-        caller: &str,
+        requester: &Caller,
         grants: &mut Vec<Access>,
     ) -> Result<Value> {
+        let caller = requester.scope()?.ok_or(Error::Denied)?;
         match self {
             Self::Diagnose(item) => rt.diagnose(&item.load(rt)?, caller),
             Self::Details(item) => {
@@ -315,11 +317,12 @@ impl Command {
                 Ok(json!({"status":"ok","id":sub.id}))
             }
             Self::Authorize {} | Self::Revoke {} => {
-                grants.retain(|grant| grant.until > Instant::now() && !grant.matches(rt, caller));
+                grants
+                    .retain(|grant| grant.until > Instant::now() && !grant.matches(rt, requester));
                 let active = matches!(self, Self::Authorize {});
                 if active {
                     grants.push(Access {
-                        caller: caller.to_owned(),
+                        requester: requester.clone(),
                         user: rt.account.user,
                         bot: rt.account.bot,
                         until: Instant::now() + Duration::from_secs(ACCESS_MINUTES * 60),
@@ -416,9 +419,11 @@ mod tests {
             Command::prepare(&rt, json!({"action":"remove","id":sub.id,"version":1})).unwrap();
         let (clear, _) =
             Command::prepare(&rt, json!({"action":"clear","id":sub.id,"version":1})).unwrap();
-        clear.execute(&mut rt, "a", &mut vec![]).unwrap();
+        clear
+            .execute(&mut rt, &Caller::Agent(Some("a".into())), &mut vec![])
+            .unwrap();
         assert!(matches!(
-            remove.execute(&mut rt, "a", &mut vec![]),
+            remove.execute(&mut rt, &Caller::Agent(Some("a".into())), &mut vec![]),
             Err(Error::Conflict)
         ));
         assert!(rt.catalog.get(&sub.id).is_ok());
@@ -446,7 +451,9 @@ mod tests {
         assert!(cmd.needs_confirmation(false));
         rt.catalog.save(&mut b).unwrap();
         let c = add(&rt, "c");
-        let out = cmd.execute(&mut rt, "manager", &mut vec![]).unwrap();
+        let out = cmd
+            .execute(&mut rt, &Caller::Agent(Some("manager".into())), &mut vec![])
+            .unwrap();
         assert_eq!(out["status"], "partial");
         assert_eq!(out["failed"], 1);
         assert_eq!(out["results"].as_array().unwrap().len(), 2);

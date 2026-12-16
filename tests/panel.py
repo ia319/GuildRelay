@@ -12,13 +12,14 @@ def asset(name):
     return (ui / name).read_text(encoding="utf-8")
 
 
-def document(bridge):
+def document(bridge, view="thread"):
     return (asset("index.html")
             .replace("<!-- brand -->", (ui.parent / "assets/guild-relay.svg").read_text(encoding="utf-8"))
             .replace("/* styles */", asset("styles.css"))
             .replace("/* bridge */", asset(f"bridges/{bridge}.js"))
             .replace("__GUILD_RELAY_VERSION__", version)
-            .replace("/* editor */", asset("editor.js") if bridge == "webview" else "")
+            .replace("__GUILD_RELAY_VIEW__", view)
+            .replace("/* editor */", asset("editor.js"))
             .replace("/* app */", asset("app.js")))
 
 
@@ -230,9 +231,12 @@ def embedded(page):
       {jsonrpc:'2.0',id:'probe',method:'ping'},'*')""")
     page.wait_for_function("window.probe !== undefined")
     assert page.evaluate("window.probe") == {}
-    frame.get_by_role("button", name="Open locally").click()
-    frame.wait_for_selector("text=Continue in the local window.")
-    assert page.evaluate("commands") == ["status", "open_local"]
+    assert not frame.get_by_role("button", name="Open locally").count()
+    frame.get_by_role("button", name="New subscription").click()
+    frame.wait_for_selector("text=Destination · This conversation")
+    assert not frame.get_by_label("Or paste a conversation").count()
+    assert page.evaluate("commands") == ["status"]
+    frame.click("#close")
     fits(frame)
     page.evaluate("""() => {
       state.subscriptions = [{owned_here:true,pending:0,subscription:{
@@ -250,7 +254,7 @@ def embedded(page):
     assert "Every 600s" in frame.inner_text("#list")
     frame.get_by_role("button", name="Stop", exact=True).click()
     frame.get_by_role("button", name="Start", exact=True).wait_for()
-    assert not frame.get_by_role("button", name="Edit subscription").count()
+    assert frame.get_by_role("button", name="Edit subscription").count()
     page.evaluate("""() => {
       Object.assign(state.subscriptions[0].subscription,{state:"blocked",reason:"delivery_not_confirmed"});
       state.subscriptions[0].subscription.in_flight = {id:"uncertain"};
@@ -263,6 +267,59 @@ def embedded(page):
     frame.evaluate("refresh()")
     assert frame.inner_text("#setupTitle") == "Select a conversation"
     assert frame.locator("input[type=password]").count() == 0
+    fits(frame)
+
+
+def sidebar(page):
+    page.set_content("<iframe style='width:100%;height:650px;border:0'></iframe>")
+    page.evaluate("""() => {
+      window.calls = [];
+      let access = false;
+      window.addEventListener("message", event => {
+        const {id,method,params} = event.data;
+        if (!id) return;
+        let result = {protocolVersion:params.protocolVersion};
+        if (method === "tools/call") {
+          const input = params.arguments;
+          calls.push(params);
+          const row = {channel:"4",guild:"3",destination:"dest",source_name:"News",state:"stopped",
+            id:"saved",version:3,mode:"batch",interval_seconds:60,pending:1};
+          if (input.action==="authorize") access=true;
+          if (input.action==="revoke") access=false;
+          const data = {status:"ok"};
+          if (input.op==="status") Object.assign(data,{bot:"Sample", management:access},
+            access ? {subscriptions:[row],hosts:[{prefix:"",name:"Codex",automatic:true,discovery:true}]} : {});
+          if (input.op==="source") Object.assign(data,{guild:"3",channel:"4"});
+          if (input.op==="preview") Object.assign(data,{spec:input.spec,status:"preview"});
+          if (input.op==="apply") data.status="approved";
+          result = {structuredContent:data};
+        }
+        event.source.postMessage({jsonrpc:"2.0",id,result},"*");
+      });
+    }""")
+    frame = page.frames[1]
+    frame.set_content(document("mcp-apps", "global"))
+    frame.wait_for_selector("text=Request access")
+    assert "No subscriptions yet" not in frame.inner_text("body")
+    frame.click("#connect")
+    frame.wait_for_selector("text=#News")
+    assert not frame.get_by_role("button", name="Read pending").count()
+    fits(frame)
+    frame.get_by_role("button", name="New subscription").click()
+    frame.get_by_label("Discord link").fill("https://discord.com/channels/3/4")
+    frame.get_by_label("Or paste a conversation").fill("codex://threads/target")
+    frame.click("text=Preview")
+    frame.click("text=Save and start")
+    frame.wait_for_selector("dialog", state="hidden")
+    calls = page.evaluate("calls")
+    assert all(call["name"] == "guild_relay_manager" for call in calls)
+    saved = next(c["arguments"] for c in calls if c["arguments"]["op"] == "apply")
+    assert saved["start"] and saved["spec"]["conversation"] == "codex://threads/target"
+    assert saved["spec"]["config"]["delivery"]["mode"] == "batch"
+    assert all(c["arguments"]["op"] not in {"open_local", "guilds", "read", "start"} for c in calls)
+    frame.click("text=End access")
+    frame.wait_for_selector("text=Request access")
+    assert not frame.locator("article").count()
     fits(frame)
 
 
@@ -297,7 +354,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("GUILD_RELAY_TEST_BROWSER"))
         for width, theme in [(320, "dark"), (940, "light")]:
-            for scenario in (local, credentials, embedded, failed_handshake):
+            for scenario in (local, credentials, embedded, sidebar, failed_handshake):
                 page = browser.new_page(viewport={"width": width, "height": 720}, color_scheme=theme)
                 page.set_default_timeout(4000)
                 page.on("pageerror", lambda error: errors.append(str(error)))

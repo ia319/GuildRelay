@@ -136,10 +136,19 @@ tools, panel, fallback = call_server([
     {"id": 3, "method": "resources/read", "params": {"uri": "ui://guild-relay/panel.html"}},
     {"id": 4, "method": "tools/call", "params": {"name": "guild_relay_panel", "arguments": {}}},
 ], env)
-assert [tool["name"] for tool in tools["tools"]] == ["guild_relay", "guild_relay_panel"]
+assert [tool["name"] for tool in tools["tools"]] == ["guild_relay", "guild_relay_panel", "guild_relay_manager"]
 panel_tool = tools["tools"][1]
 assert panel_tool["_meta"]["ui"]["resourceUri"] == panel["contents"][0]["uri"]
-assert panel_tool["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}, {"type": "thread"}]
+assert panel_tool["_meta"]["openai/ui"]["entrypoints"] == [{"type": "thread"}]
+manager = tools["tools"][2]
+assert manager["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}]
+assert manager["_meta"]["ui"]["visibility"] == ["app"]
+manager_page, = call_server([{"id": 2, "method": "resources/read",
+                              "params": {"uri": manager["_meta"]["ui"]["resourceUri"]}}], env)
+for view, page in [("global", manager_page), ("thread", panel)]:
+    bundle = page["contents"][0]["text"]
+    assert f'global: "{view}"' in bundle and "function edit(sub)" in bundle
+    assert "window.ipc" not in bundle and 'type="password"' not in bundle
 scheme, icon = panel_tool["icons"][0]["src"].split(",", 1)
 assert scheme == "data:image/svg+xml;base64"
 assert base64.b64decode(icon, validate=True) == (root.parent / "assets/guild-relay.svg").read_bytes()

@@ -57,6 +57,7 @@ const bridge = (() => {
 
   return {
     local: false,
+    global: "__GUILD_RELAY_VIEW__" === "global",
     async send(input) {
       await ready;
       if (input.op === "help") {
@@ -68,7 +69,9 @@ const bridge = (() => {
         await rpc("ui/open-link", {url: urls[input.page]});
         return {status: "ok"};
       }
-      const result = await rpc("tools/call", {name: "guild_relay", arguments: input});
+      const name = this.global ? "guild_relay_manager" : "guild_relay";
+      const result = await rpc("tools/call", {name, arguments: input},
+        ["apply", "manage"].includes(input.op) ? 310000 : 60000);
       if (!result?.structuredContent) throw new Error("Missing GuildRelay response. Check the host connection.");
       return result.structuredContent;
     }

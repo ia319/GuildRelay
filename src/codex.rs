@@ -35,10 +35,24 @@ pub(crate) fn destination(input: &str) -> Result<&str, Failure> {
 }
 
 pub(crate) fn panel_tool() -> Value {
-    // Codex can discover entrypoints before it advertises an embedded renderer.
-    // Only the subsequent open call needs to choose a presentation mode.
     let mut tool = crate::panel::tool();
-    tool["_meta"]["openai/ui"] = json!({"entrypoints":[{"type":"global"},{"type":"thread"}]});
+    tool["_meta"]["openai/ui"] = json!({"entrypoints":[{"type":"thread"}]});
+    tool
+}
+
+/// The global entry accepts an empty launch or an embedded command. Tool
+/// visibility controls discovery. Management still requires a host decision.
+pub(crate) fn manager_tool(mut schema: Value) -> Value {
+    let mut tool = crate::panel::tool();
+    tool["name"] = json!("guild_relay_manager");
+    tool["description"] = json!("Manage subscriptions from the GuildRelay sidebar.");
+    schema
+        .as_object_mut()
+        .expect("tool schema")
+        .remove("required");
+    tool["inputSchema"] = schema;
+    tool["_meta"] = json!({"ui":{"resourceUri":crate::panel::MANAGER,"visibility":["app"]},
+        "openai/ui":{"entrypoints":[{"type":"global"}]}});
     tool
 }
 
