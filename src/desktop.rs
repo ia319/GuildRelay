@@ -210,7 +210,7 @@ fn reply(view: &WebView, id: u32, result: &Value) {
     let _ = view.evaluate_script(&format!("bridge.receive({id},JSON.parse({encoded}))"));
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(notify_ready: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut events = EventLoopBuilder::<EventData>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("GuildRelay")
@@ -232,6 +232,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let view = build_view(builder, &window)?;
+    if notify_ready {
+        use std::io::Write;
+        let mut output = std::io::stdout().lock();
+        output.write_all(b"ready")?;
+        output.flush()?;
+    }
     let proxy = events.create_proxy();
     std::thread::spawn(move || worker(rx, proxy));
     let events_proxy = events.create_proxy();

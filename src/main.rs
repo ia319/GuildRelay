@@ -41,12 +41,12 @@ fn main() -> ExitCode {
             "{}",
             serde_json::to_string_pretty(&schema).expect("schema is JSON")
         );
-    } else if args == ["panel"] {
+    } else if args == ["panel"] || args == ["panel", "--notify-ready"] {
         #[cfg(all(
             any(windows, target_os = "macos", target_os = "linux"),
             feature = "desktop"
         ))]
-        match desktop::run() {
+        match desktop::run(args.len() == 2) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("Could not open the panel. Check the system web view or use the CLI. {e}")

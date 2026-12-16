@@ -92,14 +92,25 @@ impl Panel {
                 use std::os::windows::process::CommandExt;
                 command.creation_flags(0x08000000);
             }
-            self.child = Some(
-                command
-                    .arg("panel")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()?,
-            );
+            let mut child = command
+                .args(["panel", "--notify-ready"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let mut stdout = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut ready = [0; 5];
+                let _ = tx.send(stdout.read_exact(&mut ready).is_ok() && &ready == b"ready");
+            });
+            if rx.recv_timeout(std::time::Duration::from_secs(8)) != Ok(true) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::ErrorKind::NotConnected.into());
+            }
+            self.child = Some(child);
         }
         Ok(if existing { "already_open" } else { "opened" })
     }
