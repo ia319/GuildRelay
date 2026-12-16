@@ -42,17 +42,26 @@ def check_installed_plugin(codex, base, env, source):
             "pluginName": "guild-relay",
         })["plugin"]
         servers = request(3, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"})["data"]
-        # Ask the host to supply the identity. Never inject a thread ID into
-        # the plugin process or into the tool arguments.
+        # A tool call must use the loaded thread, even when the client forwards
+        # stale metadata from a different tab. No model or bot is needed.
+        threads = []
         for number in (4, 6):
             thread = request(number, "thread/start", {
                 "cwd": str(base), "ephemeral": True, "sandbox": "read-only",
             })["thread"]["id"]
+            threads.append(thread)
             preview = request(number + 1, "mcpServer/tool/call", {
                 "threadId": thread, "server": "guild-relay", "tool": "guild_relay",
+                "meta": {"threadId": threads[0]},
                 "arguments": {"op": "preview", "link": "https://discord.com/channels/1/2"},
             })["structuredContent"]
             assert preview["status"] == "preview" and preview["spec"]["conversation"] == thread
+        assert threads[0] != threads[1]
+        again = request(8, "mcpServer/tool/call", {
+            "threadId": threads[0], "server": "guild-relay", "tool": "guild_relay",
+            "arguments": {"op": "preview", "link": "https://discord.com/channels/1/2"},
+        })["structuredContent"]
+        assert again["spec"]["conversation"] == threads[0]
     assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
     relay = next(server for server in servers if server["name"] == "guild-relay")
     assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()
