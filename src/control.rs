@@ -396,6 +396,7 @@ pub struct McpSession {
     panel: crate::panel::Panel,
     batches: bool,
     forms: bool,
+    explicit_form_mode: bool,
     pending: Option<Approval>,
 }
 
@@ -491,7 +492,13 @@ impl McpSession {
             return Ok(tool_reply(id, status));
         };
         let (pending, message) = Approval::prepare(rt, id, address, args)?;
-        let form = host.approval_form(&pending.id, &message)?;
+        let mut form = host.approval_form(&pending.id, &message)?;
+        if !self.explicit_form_mode {
+            form["params"]
+                .as_object_mut()
+                .ok_or(Error::Invalid)?
+                .remove("mode");
+        }
         self.pending = Some(pending);
         Ok(form)
     }
@@ -584,7 +591,6 @@ impl McpSession {
         let params = &packet["params"];
         let result = match packet["method"].as_str() {
             Some("initialize") => {
-                self.forms = params["capabilities"]["elicitation"]["form"].is_object();
                 self.panel.initialize(params);
                 let version = params["protocolVersion"]
                     .as_str()
@@ -593,6 +599,14 @@ impl McpSession {
                     })
                     .unwrap_or("2025-11-25");
                 self.batches = version == "2025-03-26";
+                self.explicit_form_mode = version == "2025-11-25";
+                // The first elicitation revision used an empty capability object.
+                self.forms = matches!(version, "2025-06-18" | "2025-11-25")
+                    && params["capabilities"]["elicitation"]
+                        .as_object()
+                        .is_some_and(|el| {
+                            el.is_empty() || el.get("form").is_some_and(Value::is_object)
+                        });
                 json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{}},
                 "serverInfo":{"name":"guild-relay","version":env!("CARGO_PKG_VERSION")}})
             }
@@ -653,7 +667,12 @@ pub fn serve(mcp: bool) -> io::Result<()> {
     let mut session = McpSession::default();
     let mut output = io::stdout().lock();
     loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        let received = rx.recv_timeout(Duration::from_millis(200));
+        if let Some(expired) = session.expire() {
+            writeln!(output, "{expired}")?;
+            output.flush()?;
+        }
+        match received {
             Ok(line) => {
                 let answer = match serde_json::from_str(&line) {
                     Ok(packet) if mcp => session.rpc(&mut runtime, &caller, packet),
@@ -670,10 +689,6 @@ pub fn serve(mcp: bool) -> io::Result<()> {
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        if let Some(expired) = session.expire() {
-            writeln!(output, "{expired}")?;
-            output.flush()?;
         }
         if let Some(r) = &mut runtime
             && let Err(e) = r.tick()
@@ -757,6 +772,34 @@ mod tests {
             "analysis"
         );
         assert!(runtime.is_none());
+    }
+
+    #[test]
+    fn only_clients_with_form_support_can_request_consent() {
+        for (version, capability, enabled) in [
+            ("2025-06-18", json!({}), true),
+            ("2025-11-25", json!({}), true),
+            ("2025-11-25", json!({"url":{}}), false),
+            ("2025-03-26", json!({}), false),
+        ] {
+            let mut session = McpSession::default();
+            let mut r = Some(Runtime::open(Account::synthetic(), true).unwrap());
+            let caller = Caller::Agent(None);
+            session.rpc(&mut r,&caller,json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":version,"capabilities":{"elicitation":capability}}}));
+            let ask=session.rpc(&mut r,&caller,json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"guild_relay","_meta":{"threadId":"demo"},"arguments":{"op":"apply","link":"https://discord.com/channels/3/4"}}})).unwrap();
+            if enabled {
+                assert_eq!(ask["method"], "elicitation/create");
+                assert_eq!(ask["params"].get("mode").is_some(), version == "2025-11-25");
+                session.rpc(&mut r,&caller,json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}));
+                assert!(session.pending.is_none());
+            } else {
+                assert_eq!(
+                    ask["result"]["structuredContent"]["reason"],
+                    "host_approval_unavailable"
+                );
+            }
+            assert!(r.unwrap().list(None).unwrap().is_empty());
+        }
     }
 
     #[test]
