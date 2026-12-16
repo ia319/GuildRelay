@@ -31,6 +31,7 @@ pub enum Failure {
     #[error("target_unavailable")]
     Unavailable,
     #[error("target_busy")]
+    /// No input was submitted. A lost reply after sending must use `Uncertain`.
     Busy,
     #[error("delivery_not_confirmed")]
     Uncertain,

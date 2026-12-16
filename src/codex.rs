@@ -161,17 +161,26 @@ fn accepted_turn<'a>(
     let prefix = format!(
         "<codex_delegation>\n  <source_thread_id>{caller}</source_thread_id>\n  <input>{marker}\n"
     );
-    turn["items"]
-        .as_array()?
-        .iter()
-        .any(|item| {
-            item["type"] == "functionCallOutput"
-                && item["name"] == "send_message_to_thread"
-                && item["output"]["text"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with(&prefix))
-        })
-        .then_some(id)
+    // Never claim an already running conversation as ours if another input
+    // won the race between inspecting an idle thread and sending.
+    if expected.is_none() && turn["nextItemCursor"].is_string() {
+        return None;
+    }
+    for item in turn["items"].as_array()? {
+        let delegation =
+            item["type"] == "functionCallOutput" && item["name"] == "send_message_to_thread";
+        if delegation
+            && item["output"]["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(&prefix))
+        {
+            return Some(id);
+        }
+        if expected.is_none() && (delegation || item["type"] == "userMessage") {
+            return None;
+        }
+    }
+    None
 }
 
 impl Receiver for Codex {
@@ -237,6 +246,16 @@ fn receipt_requires_the_desktop_item_source_nonce_and_owned_turn() {
     assert_eq!(accepted_turn(&turn, "another", marker, None), None);
     assert_eq!(accepted_turn(&turn, "origin", marker, Some("other")), None);
     assert_eq!(accepted_turn(&turn, "origin", "GuildRelay non", None), None);
+    let mut raced = turn.clone();
+    raced["items"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"type":"userMessage"}));
+    assert_eq!(accepted_turn(&raced, "origin", marker, None), None);
+    assert_eq!(
+        accepted_turn(&raced, "origin", marker, Some("turn")),
+        Some("turn")
+    );
     turn["items"][0]["type"] = json!("agentMessage");
     assert_eq!(accepted_turn(&turn, "origin", marker, None), None);
 }
