@@ -100,6 +100,7 @@ pub(super) enum Command {
     Authorize {},
     Revoke {},
     Details(Item),
+    Diagnose(Item),
     Edit {
         item: Item,
         spec: Box<Spec>,
@@ -198,6 +199,14 @@ impl Command {
                     item.id, item.version
                 )
             }
+            Self::Diagnose(item) => {
+                let sub = item.load(rt)?;
+                format!(
+                    "Check Discord access for channel {} and destination {} without sending a message.",
+                    sub.spec.channel,
+                    json!(sub.spec.conversation)
+                )
+            }
             Self::Details(item)
             | Self::Recover(item)
             | Self::Retry(item)
@@ -250,6 +259,7 @@ impl Command {
     pub fn needs_confirmation(&self, authorized: bool) -> bool {
         match self {
             Self::Authorize {}
+            | Self::Diagnose(_)
             | Self::Details(_)
             | Self::Edit { .. }
             | Self::Recover(_)
@@ -273,6 +283,7 @@ impl Command {
         grants: &mut Vec<Access>,
     ) -> Result<Value> {
         match self {
+            Self::Diagnose(item) => rt.diagnose(&item.load(rt)?, caller),
             Self::Details(item) => {
                 let sub = item.load(rt)?;
                 Ok(json!({"status":"ok","spec":sub.spec,"id":sub.id,"version":sub.version}))
@@ -356,7 +367,7 @@ impl Command {
                         "mode":delivery.mode,"interval_seconds":delivery.interval_seconds,
                         "pending":rt.catalog.count(&sub)?,"state":sub.state,"reason":sub.reason,
                         "uncertain":sub.in_flight.is_some(),"gap":sub.gap,"last_delivery":sub.last_delivery,
-                        "collecting":sub.collection.is_some()
+                        "listener":rt.listener_status(&sub),"collecting":sub.collection.is_some()
                     }));
                 }
                 Ok(

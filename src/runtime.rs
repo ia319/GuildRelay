@@ -28,6 +28,8 @@ pub struct Runtime {
     pub(crate) temporary: bool,
     owner: String,
     origins: HashMap<String, String>,
+    // A process-local hint, without message bodies or author identifiers.
+    intake: HashMap<String, &'static str>,
     guard: Option<tempfile::NamedTempFile>,
     stream: Option<Stream>,
     permissions: HashMap<Id, (Instant, Vec<Accessible>)>,
@@ -72,6 +74,7 @@ impl Runtime {
             catalog,
             owner: String::new(),
             origins: HashMap::new(),
+            intake: HashMap::new(),
             guard: None,
             stream: None,
             permissions: HashMap::new(),
@@ -391,6 +394,7 @@ impl Runtime {
 
     pub fn stop(&mut self) {
         self.stream = None;
+        self.intake.clear();
         self.origins.clear();
         if self.guard.take().is_none() {
             return;
@@ -426,6 +430,7 @@ impl Runtime {
         {
             self.stream = None;
             self.guard = None;
+            self.intake.clear();
             self.origins.clear();
             return Ok(());
         }
@@ -444,6 +449,13 @@ impl Runtime {
             }
         }
         if self.stream.is_some() {
+            if self.intake.len() > subscriptions.len() {
+                self.intake.retain(|id, _| {
+                    subscriptions
+                        .iter()
+                        .any(|s| &s.id == id && s.state == State::Listening)
+                });
+            }
             self.drain_gateway(&mut subscriptions)?;
         }
         // A process can own the shared Gateway without owning a subscription's
@@ -754,6 +766,7 @@ impl Runtime {
             return Err(Error::Denied);
         }
         if kind == "MESSAGE_CREATE" && !sub.spec.selection.accepts(topic, data) {
+            self.intake.insert(sub.id.clone(), "outside_selection");
             return Ok(());
         }
         let mut raw = data.clone();
@@ -823,6 +836,17 @@ impl Runtime {
             events.into_iter().map(|e| (&binding, &sub.spec.config, e)),
             Some((&sub.id, sub.version)),
         )?;
+        use crate::inbox::Decision;
+        let outcome = if decisions.contains(&Decision::Pending) {
+            "queued"
+        } else if decisions.contains(&Decision::Cancel) {
+            "withdrawn"
+        } else if kind == "MESSAGE_CREATE" {
+            "filtered_or_unchanged"
+        } else {
+            "ignored"
+        };
+        self.intake.insert(sub.id.clone(), outcome);
         if sub.spec.config.delivery.mode != Mode::OnDemand
             && decisions.contains(&crate::inbox::Decision::Pending)
         {
@@ -952,6 +976,59 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn listener_status(&self, sub: &Subscription) -> &'static str {
+        if sub.state != State::Listening {
+            return "inactive";
+        }
+        if sub.owner.as_ref() != Some(&self.owner) {
+            return "other_process";
+        }
+        match &self.stream {
+            Some(stream) if stream.ready => "ready",
+            Some(_) => "connecting",
+            None => "awaiting_gateway",
+        }
+    }
+
+    /// Check the approved route without sending a test message. Discard any
+    /// desktop history inspected by the adapter before returning the result.
+    pub(crate) fn diagnose(&mut self, sub: &Subscription, caller: &str) -> Result<Value> {
+        use crate::inbox::HostState;
+        self.permissions.remove(&sub.spec.guild);
+        self.topics.remove(&sub.spec.channel);
+        let source = match self.allowed(sub.spec.guild, sub.spec.channel) {
+            Ok(source) => json!({"visible":true,"history":source.history}),
+            Err(e) => json!({"visible":false,"reason":e.to_string()}),
+        };
+        let target = if sub.spec.config.delivery.mode == Mode::OnDemand || sub.collection.is_some()
+        {
+            "not_required".to_string()
+        } else {
+            let host = Host::resolve(&sub.spec.conversation)?;
+            let adapter = host.adapter().ok_or(Failure::InvalidTarget)?;
+            match adapter.attach(
+                &sub.spec.conversation,
+                sub.last_turn.as_deref(),
+                Some(caller),
+            ) {
+                Ok(session) => match session.state {
+                    HostState::Idle => "idle",
+                    HostState::EligibleTurn => "eligible_turn",
+                    HostState::UnrelatedTurn => "busy",
+                    HostState::Blocked => "blocked",
+                }
+                .to_string(),
+                Err(error) => error.to_string(),
+            }
+        };
+        Ok(
+            json!({"status":"ok","source":source,"target":target,"listener":self.listener_status(sub),
+            "state":sub.state,"reason":sub.reason,"gap":sub.gap,"last_delivery":sub.last_delivery,
+            "uncertain":sub.in_flight.is_some(),"pending":self.catalog.count(sub)?,
+            "pending_range":self.catalog.pending_range(sub)?,"last_intake":self.intake.get(&sub.id)}),
+        )
+    }
+
     pub fn status(&self, conversation: Option<&str>) -> Result<Value> {
         let mut rows = Vec::new();
         for sub in self.list(conversation)? {
@@ -970,7 +1047,7 @@ impl Runtime {
                 None
             };
             rows.push(json!({"subscription":sub,"host":host,"pending":pending,"pending_range":pending_range,
-                "capacity_warning":warning,"owned_here":owned_here}));
+                "capacity_warning":warning,"listener":self.listener_status(&sub),"owned_here":owned_here}));
         }
         Ok(
             json!({"bot":self.account.name,"bot_id":self.account.bot,"subscriptions":rows,
