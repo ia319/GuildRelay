@@ -1,10 +1,12 @@
 # Desktop panel
 
-Run `guild-relay panel` on a local desktop or use the [package launcher](installation.md#install-guildrelay). See [system requirements](installation.md#system-requirements), [build options](building.md#build-the-executable) and [verification limits](installation.md#verification-limits). A build without the `desktop` feature supports the CLI and embedded resource only.
+In Codex, look for **GuildRelay** in the sidebar or the conversation's side panel. If neither entry appears, ask Codex to open the GuildRelay panel. Opening it starts no listener.
+
+For a standalone window, run `guild-relay panel` on a local desktop or use the [package launcher](installation.md#install-guildrelay). See [system requirements](installation.md#system-requirements), [build options](building.md#build-the-executable) and [verification limits](installation.md#verification-limits). A build without the `desktop` feature supports the CLI and embedded resource only.
 
 ## Connect and select a bot
 
-1. Expand **How to set up a bot** for the [Discord setup](discord.md#connect-a-bot) links and OAuth redirect. In an embedded panel, choose **Open locally** for credential entry and approvals.
+1. Expand **How to set up a bot** for the [Discord setup](discord.md#connect-a-bot) links and OAuth redirect. In an embedded panel, choose **Open locally** for credential entry.
 2. Choose **Connect bot** and enter the token in the separate credential window. Select **Save in the system credential store** to share the connection with local agent processes. Leave it unchecked for an in-memory session. Its subscriptions disappear when the window closes.
 3. Choose **Authorize with Discord** and complete authorization in the browser. Keep the main window open. Only the temporary OAuth callback uses a loopback HTTP listener.
 
@@ -17,12 +19,14 @@ If **Check the selected bot** appears, follow the [connection recovery instructi
 ## Create and edit
 
 1. In the standalone window, choose **New subscription**. Paste a Discord channel, public thread or message link, or choose a shared server and a visible source.
-2. Use **Find open conversations** to query the host. Choose a dedicated [restricted destination](delivery.md#destination-requirements), enter a conversation ID or supply `reader:alias` for on-demand use.
+2. Use **Find recent conversations** to list up to 50 recent local Codex threads. Choose a dedicated [restricted destination](delivery.md#destination-requirements), enter a conversation ID or supply `reader:alias` for on-demand use.
 3. Set the delivery mode. Expand **Filters and threads** or **Message and post selection** to narrow the source. Enter one filter value per line. Empty filters accept all eligible senders except the bot itself by default.
 4. Under **Delivery rules and access**, set the task, history access and [attachment policy](configuration.md#options-and-defaults). Enter ordered rules as a JSON array. The [configuration example](configuration.md#example) shows the equivalent TOML for terminal use.
 5. Select **Preview** to check the resolved source, destination and effective JSON. **Save stopped** leaves monitoring off. **Save and start** saves first and then starts monitoring in this window. If starting fails, check the saved subscription before trying again.
 
-Edit a stopped subscription to change filters and delivery settings. Saving a replacement clears the local cache and pending work to avoid delivering content under stale permissions. Create a separate grant to change the source, message ID or destination.
+For a change of delivery mode, keep the inbox and filters by [requesting approval in Codex](agent-integration.md#request-approval-in-codex). Resolve pending or uncertain deliveries before switching.
+
+Use **Edit subscription** for other changes to filters and delivery settings. Saving a replacement clears the local cache and pending work to avoid delivering content under stale permissions. Create a separate grant to change the source, message ID or destination.
 
 ## Manage monitoring
 
@@ -52,6 +56,6 @@ The window shows **Collecting only**, the limits and **Stop**. During collection
 
 ## Offline checks
 
-From the repository root, run `python -X utf8 -B tests/panel.py` with Python 3, Playwright and Chromium installed. Set `GUILD_RELAY_TEST_BROWSER` to a compatible browser executable if needed. These checks assemble the page from source and inject synthetic transports. They do not connect to Discord or control a live agent.
+From the repository root, run `python -X utf8 -B tests/panel.py` with Python 3.11 or newer, Playwright and Chromium installed. Set `GUILD_RELAY_TEST_BROWSER` to a compatible browser executable if needed. These checks assemble the page from source and inject synthetic transports. They do not connect to Discord or control a live agent.
 
 On a Windows desktop with WebView2, run `cargo test --locked --bin guild-relay local_panel_completes -- --ignored`. This additional test opens two hidden WebViews, exercises the native IPC round trip, and submits synthetic input to an isolated test handler. It does not contact a service or access saved credentials.

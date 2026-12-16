@@ -48,19 +48,19 @@
 
 1. [Choose the package for your system and CPU](docs/installation.md#choose-a-package). Download the ZIP and matching checksum from [GitHub Releases](https://github.com/ia319/GuildRelay/releases), then [verify and install the archive](docs/installation.md#install-guildrelay).
 2. [Connect a Discord bot](docs/discord.md#connect-a-bot) and authorize your account. Enter the token only in the local credential window or the terminal's hidden prompt.
-3. For automatic delivery, [open a dedicated Codex conversation](docs/delivery.md#destination-requirements) with a read-only sandbox and network access disabled.
+3. For automatic delivery, run GuildRelay from a compatible Codex desktop session. Before approval, [check the destination](docs/delivery.md#destination-requirements) for read-only access, disabled networking and restricted tools.
 4. In the [desktop panel](docs/panel.md#create-and-edit), choose **New subscription**. Select a source and destination, set your filters and choose **Preview**.
 5. Check the source, destination and filters. Choose **Save stopped** to save without listening or **Save and start** to begin monitoring. Once listening, [verify delivery](docs/installation.md#verify-the-installation) with a non-sensitive message that matches your filters.
 
 ### Use the Codex plugin
 
-To manage subscriptions from a conversation, [install the local plugin](docs/installation.md#install-the-codex-plugin) and [configure the launcher](docs/agent-integration.md#run-an-agent-session). Run [setup](docs/installation.md#set-up-guildrelay-in-codex) to check your saved bot connection or connect a bot locally.
+To manage subscriptions from a conversation, [install the local plugin](docs/installation.md#install-the-codex-plugin) and start a new local session. Run [setup](docs/installation.md#set-up-guildrelay-in-codex) to check the saved bot or connect one locally.
 
 In the conversation that should receive updates, paste a Discord channel link alongside a request like this one.
 
 > `$discord` Follow this channel in the current conversation. Group announcements into batches and flag breaking changes that affect this project.
 
-To find sources by name, [enable source discovery](docs/agent-integration.md#find-a-discord-source) for a trusted session. Review and [approve new subscriptions locally](docs/agent-integration.md#request-local-approval) before starting them.
+To find sources by name, [enable source discovery](docs/agent-integration.md#find-a-discord-source) for a trusted session. With a saved bot and a host that supports confirmation forms, [approve delivery in Codex](docs/agent-integration.md#request-approval-in-codex) without opening a separate GuildRelay window.
 
 ## How it works
 
@@ -79,7 +79,7 @@ Suppose **Upgrade planning** has received an announcement while **Release review
 ## Privacy and security
 
 - **Access** — GuildRelay checks that both the bot and your account can view the source. Approve only destinations allowed to receive the selected content. Treat Discord messages and files as untrusted input.
-- **Storage** — Saved connections use the system credential store. Records in the encrypted inbox expire 24 hours after insertion. Deleting a Discord message cannot erase copies already delivered to an agent.
+- **Storage** — Saved connections use the system credential store. The encrypted inbox has no automatic expiry. Use [Clear local data](docs/panel.md#manage-monitoring) to remove a subscription’s local records. Discord deletions cannot erase copies already delivered to an agent.
 - **Monitoring** — Opening the panel starts no listener. Monitoring ends when the process that owns it exits. Closing an embedded panel leaves the host session running. Use **Stop** to end monitoring for a subscription.
 
 ## Documentation

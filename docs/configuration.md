@@ -1,6 +1,6 @@
 # Configuration reference
 
-Use [`guild_relay::config::Config`](../src/config.rs) to set delivery and filtering for one subscription. The interactive `guild-relay bind` command prompts for a TOML file. The panel and agent requests supply the same settings as the `config` object in a subscription. Source selection and task instructions belong to the [subscription](agent-integration.md#request-local-approval).
+Use [`guild_relay::config::Config`](../src/config.rs) to set delivery and filtering for one subscription. The interactive `guild-relay bind` command prompts for a TOML file. The panel and agent requests supply the same settings as the `config` object in a subscription. Source selection and task instructions belong to the [subscription](agent-integration.md#request-approval-in-codex).
 
 ## Example
 
@@ -36,7 +36,7 @@ Set the required root `version` to the integer `1`. This identifies the configur
 | `delivery.busy_policy` | `"merge"` | `"merge"`, `"steer"`, or `"queue"`. Controls immediate delivery when a turn is running. |
 | `delivery.interval_seconds` | `30` | Batch interval in seconds. |
 | `delivery.max_messages_per_batch` | `100` | Message count limit per batch. |
-| `delivery.max_input_tokens` | `8000` | UTF-8 byte budget for one automatic input, including guidance, task, separators and serialized JSON. |
+| `delivery.max_input_tokens` | `8000` | UTF-8 byte budget for one automatic input, including the 44-byte marker line, guidance, task, separators and serialized JSON. |
 | `delivery.max_pending_messages` | `5000` | Maximum pending records per subscription. Status sets `capacity_warning` at 80% of capacity, rounded up. [Timed collection](panel.md#timed-collection) counts all retained records against its own limit. |
 | `delivery.overflow` | `"preserve"` | At capacity, `"preserve"` and `"pause"` set `state=blocked` and `reason=backlog_full`. `"latest"` drops the oldest excess pending rows. Both blocking and dropping mark a gap. |
 | `scope.ignore_self` | `true` | Reject bot-authored messages whose author ID equals the binding's bot ID. |

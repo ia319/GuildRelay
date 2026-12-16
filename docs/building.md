@@ -32,7 +32,9 @@ The panel embeds the [shared SVG](../assets/guild-relay.svg). Windows embeds the
 Build on the target operating system and CPU architecture. Use Python 3.11 or newer. The packager and package tests use the Python standard library. Substitute `python3` for `python` if needed.
 
 1. Run `python -B scripts/package.py`. The [packaging script](../scripts/package.py) builds the desktop executable, generates the schemas and bundles the [setup skill](../plugins/codex/skills/setup/SKILL.md), [Discord skill](../plugins/codex/skills/discord/SKILL.md), MCP configuration and [MIT license](../LICENSE). It generates light and dark variants of the shared SVG for the Codex plugin listing and composer.
-2. Run `python -B tests/package.py`. The [package test](../tests/package.py) verifies the checksum, compares the archive with the generated files and checks the plugin listing, MCP server, panel fallback and discovery permissions offline.
+2. Run `python -B tests/package.py`. The [package test](../tests/package.py) verifies the checksum, compares the archive with the generated files and checks the plugin listing, MCP server, desktop configuration, panel fallback and discovery permissions offline.
+
+The package contains the standard `mcp.json` and a generated `.codex-plugin/plugin.json` for Codex desktop. The [environment list](../scripts/artifacts.py) forwards desktop connection and runtime paths by name. It excludes thread IDs and credentials. Both manifests launch the same executable. The embedded panel reports the Cargo package version during `ui/initialize`.
 
 Edit the [plugin manifest](../plugins/codex/plugin.json) to change the descriptions, capability labels, theme colors or suggested prompts. The packager uses `extensions.com.openai.interface.category` for the local marketplace entry. Keep `extensions.com.openai.onboardingSkill` alongside `interface` and point it to the packaged setup file. The [archive checks](../scripts/artifacts.py) require both skills and the setup display metadata.
 
@@ -78,4 +80,4 @@ Run `python -B tests/release.py` for offline checks of tag matching, target dete
 
 Run `python -B tests/test_process_tree.py` to check that a timeout stops the launcher and its child processes even when a child holds an output pipe open. This check runs in CI without Codex.
 
-With a Codex CLI that supports `plugin/read` and `mcpServerStatus/list`, run `python -B tests/codex_install.py` after building the package. The test installs a synthetic older version in a temporary profile, upgrades it from the same path and compares the cached files. It checks the installed version, listing, onboarding skill and MCP tools before removing the test plugin. It does not exercise the desktop plugin browser or use live Discord credentials.
+With a Codex CLI that supports `plugin/read` and `mcpServerStatus/list`, run `python -B tests/codex_install.py` after building the package. The test installs a synthetic older version in a temporary profile, upgrades it from the same path and compares the cached files. It checks the installed version, listing, onboarding skill, tools and both panel entrypoints before removing the test plugin. [Check sidebar visibility](installation.md#verify-the-installation) in the desktop app separately.

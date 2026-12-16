@@ -18,11 +18,11 @@ The data directory also holds runtime locks and a `webview` subdirectory. On Uni
 2. Call `Store::open(path, &key)`. The method opens the file for reading and writing, creating it if absent. It supplies the key through the SQLCipher key API, clears the temporary key representation, and checks for cipher support. The caller retains responsibility for its original key.
 3. Reopen the file with the same key. If the key fails, check the selected path and key source before retrying. The library has no recovery key or automatic plaintext conversion.
 
-The connection uses in-memory temporary storage and enables SQLite secure deletion. An immediate transaction initializes an empty store or migrates a version-one inbox to version two, adding an expiration column and indexes. Existing rows get a 24-hour lifetime at migration. Unsupported versions and nonempty version-zero databases are rejected. A wrong key or a plaintext SQLite file fails to open without replacing the file.
+The connection uses in-memory temporary storage and enables SQLite secure deletion. A new inbox starts at schema version four. GuildRelay rejects unsupported versions and nonempty version-zero databases. A wrong key or a plaintext SQLite file fails to open without replacing the file.
 
-Stop all instances and preserve the encrypted database and matching key before upgrading. Opening the subscription catalog upgrades its database to version three. It replaces the `local` namespace on matching inbox keys with `codex` or `reader` in a single transaction. IDs, expiry, revisions and read receipts stay intact. Builds supporting only versions one and two reject a version-three store.
+Before upgrading, stop monitoring, back up the encrypted database and preserve its key. The first open of a version-three store removes the expiration index and column in one transaction. Existing bindings, messages, positions and receipts remain intact. Earlier builds cannot open the upgraded database. To roll back, use the backup with its matching key.
 
-An unrecognized legacy address retains its original local inbox key. A protected operator can read and acknowledge a stopped, authorized on-demand inbox after resolving any frozen backlog. No automatic adapter is selected. Runtime reads check the grant version, owner and collection state under the same transaction as page selection.
+Runtime reads check the grant version, owner and collection state under the same transaction as page selection.
 
 ## Bindings and isolation
 
@@ -61,7 +61,9 @@ A receipt for the pending withdrawal itself consumes that notice and clears the 
 
 The `inbox` table uses the serialized binding and message ID as its primary key. The `state` blob holds a serialized `Entry`. The nullable `pending_since` column records the pending observation's receipt time in microseconds since the Unix epoch. A partial index covers pending rows. Replacing a pending notice updates its ordering timestamp.
 
-Inbox rows expire 24 hours after insertion. Editing or acknowledging a live row preserves its original expiry. Reads skip expired rows. Opening the database and periodic runtime cleanup remove expired inbox rows. Saved settings, in-flight receipts and the separate `read_pages` table do not share this expiry. Closing the application schedules no cleanup job.
+Saved inbox records have no automatic expiry. The upgrade retains all remaining rows, even those past a previous deadline. Previously removed records cannot be recovered from the live database.
+
+The pending limit applies to unconfirmed work. Acknowledged snapshots and deletion markers can still grow on disk. Timed collection counts all retained records toward its limit. Use [Clear local data](panel.md#manage-monitoring) on a stopped subscription to discard its inbox and read receipt. This leaves the binding and copies in other applications intact.
 
 Acknowledging a creation or edit retains the snapshot for subsequent edits. Filtering or deletion discards its content but can leave ordering and receipt metadata. After a stop or lost host, [clear or verify retained pending work](panel.md#manage-monitoring) before starting again.
 
