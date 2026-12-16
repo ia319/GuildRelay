@@ -14,5 +14,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  release-tag:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.tag.outputs.present }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        name: Check for a stable release tag on this commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$(python3 -B -c 'from scripts.artifacts import VERSION; print(VERSION)')"
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+             [[ "$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" == "$GITHUB_SHA" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
   packages:
+    needs: release-tag
+    # The release workflow runs the same matrix. PRs and manual runs skip the tag check.
+    if: ${{ !cancelled() && needs.release-tag.outputs.present != 'true' }}
     uses: ./.github/workflows/build.yml

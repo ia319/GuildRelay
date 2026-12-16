@@ -6,7 +6,7 @@ Use this guide to publish six native ZIPs and their SHA-256 files from a stable 
 
 | Workflow | Trigger | Result |
 |---|---|---|
-| [CI](../.github/workflows/ci.yml) | Pull request, push to `main` or manual dispatch | Runs the native matrix with read-only repository access. Pushes and manual runs retain build artifacts for seven days. |
+| [CI](../.github/workflows/ci.yml) | Pull request, push to `main` or manual dispatch | Runs the native matrix with read-only access. For a `main` push with a matching stable tag on the same commit, CI leaves the matrix to Release. Manual runs and untagged pushes retain build artifacts for seven days. |
 | [Native packages](../.github/workflows/build.yml) | Reusable workflow called by CI and Release | Builds, tests and packages Windows, Linux and macOS on both `x86_64` and `aarch64`. |
 | [Release](../.github/workflows/release.yml) | Creation of a `v*` tag | Checks the tag and commit, builds all targets, prepares signed or unsigned assets, verifies the full set and publishes a GitHub release. |
 
@@ -49,8 +49,8 @@ The [signing helper](../scripts/signing.py) uses temporary files and a temporary
 
 1. Set `package.version` to the intended `MAJOR.MINOR.PATCH` value. Refresh the local package entry in `Cargo.lock` and review the diff. Update the [changelog](../CHANGELOG.md) with user-visible changes and any upgrade instructions. Check [third-party notices](building.md#third-party-notices) and confirm the intended signing settings.
 2. Run the [repository checks](building.md#check-changes) and [build and verify the package](building.md#build-the-local-package). From the repository root, run `python -B scripts/release.py --tag v0.1.0 check-tag` with the intended tag. This checks the version locally without publishing.
-3. Merge the reviewed changes into `main`. Confirm that every native job passed for the commit you intend to release.
-4. Create and push a new tag such as `v0.1.0` on that commit. Pushing the tag starts publication. The workflow rejects a version mismatch or a commit outside the history of `main`.
+3. Merge the reviewed changes into `main` locally. Confirm that the working tree is clean and the release commit includes the version, lockfile and changelog.
+4. Create a new stable tag on that commit and push the branch and tag together. For example, run `git tag v0.1.0` followed by `git push --atomic origin main refs/tags/v0.1.0`. Replace `v0.1.0` with the intended tag in both commands. The release workflow checks the version and `main` history before running the six native builds. Pushing the branch separately can start a second build.
 5. Review the workflow results and confirm that the release contains six ZIPs and six matching checksum files. Check the signing information and [verify the downloaded packages](installation.md#install-guildrelay).
 
 Signing takes place after native builds. The release job regenerates checksums from the final ZIP bytes. A failure on any target prevents the publishing job from starting. If upload fails, inspect the [release draft](https://cli.github.com/manual/gh_release_create) and uploaded files before retrying. Never replace a published binary under an existing version. Issue a new version for corrected packages.
