@@ -42,6 +42,17 @@ def check_installed_plugin(codex, base, env, source):
             "pluginName": "guild-relay",
         })["plugin"]
         servers = request(3, "mcpServerStatus/list", {"detail": "toolsAndAuthOnly"})["data"]
+        # Ask the host to supply the identity. Never inject a thread ID into
+        # the plugin process or into the tool arguments.
+        for number in (4, 6):
+            thread = request(number, "thread/start", {
+                "cwd": str(base), "ephemeral": True, "sandbox": "read-only",
+            })["thread"]["id"]
+            preview = request(number + 1, "mcpServer/tool/call", {
+                "threadId": thread, "server": "guild-relay", "tool": "guild_relay",
+                "arguments": {"op": "preview", "link": "https://discord.com/channels/1/2"},
+            })["structuredContent"]
+            assert preview["status"] == "preview" and preview["spec"]["conversation"] == thread
     assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
     relay = next(server for server in servers if server["name"] == "guild-relay")
     assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()

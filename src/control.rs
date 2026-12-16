@@ -23,6 +23,7 @@ impl Caller {
     pub fn from_host() -> Self {
         Self::Agent(hosts::current_target())
     }
+
     fn scope(&self) -> Result<Option<&str>> {
         match self {
             Self::Local => Ok(None),
@@ -407,7 +408,7 @@ impl McpSession {
             return failure(Error::Invalid);
         }
         if args == json!({"op":"open_local"}) {
-            return self.panel.open(true);
+            return self.panel.open(true, target);
         }
         if matches!(args["op"].as_str(), Some("apply" | "preview"))
             && let Some(target) = target
@@ -520,14 +521,16 @@ impl McpSession {
                 if params["name"] == "guild_relay" || params["name"] == "guild_relay_panel" =>
             {
                 let args = &params["arguments"];
+                let caller =
+                    Caller::Agent(hosts::request_target(params, caller.scope().ok().flatten()));
                 let value = if params["name"] == "guild_relay_panel" {
                     if args.is_null() || args == &json!({}) {
-                        self.panel.open(false)
+                        self.panel.open(false, caller.scope().ok().flatten())
                     } else {
                         json!({"status":"error","reason":"Invalid panel arguments"})
                     }
                 } else {
-                    self.agent_call(runtime, caller, args.clone())
+                    self.agent_call(runtime, &caller, args.clone())
                 };
                 json!({"isError":value["status"]=="error","content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
             }
@@ -673,6 +676,10 @@ mod tests {
         assert_eq!(first, repeat);
         let mut check = json!({"op":"status","request_id":first["request_id"]});
         let other = Caller::Agent(Some("b".into()));
+        assert_eq!(
+            session.agent_call(&mut r, &other, json!({"op":"open_local"}))["status"],
+            "error"
+        );
         assert_eq!(
             session.agent_call(&mut r, &other, check.clone())["status"],
             "error"

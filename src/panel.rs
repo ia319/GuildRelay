@@ -179,9 +179,15 @@ impl Panel {
         tool
     }
 
-    pub(crate) fn open(&mut self, local: bool) -> Value {
+    pub(crate) fn open(&mut self, local: bool, target: Option<&str>) -> Value {
         if self.embedded && !local {
             return json!({"status":"ok","view":"embedded","schema_version":"1.0"});
+        }
+        if let Some(draft) = &mut self.approval {
+            draft.expire();
+            if draft.outcome.is_none() && Some(draft.target.as_str()) != target {
+                return json!({"schema_version":"1.0","status":"error","reason":Error::Denied.to_string()});
+            }
         }
         let headless = (cfg!(target_os = "linux")
             && std::env::var_os("DISPLAY").is_none()

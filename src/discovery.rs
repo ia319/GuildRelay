@@ -221,7 +221,7 @@ mod tests {
         let local = invoke(&mut runtime, &Caller::Local, input.clone());
         assert_eq!(local["threads"][0]["id"], "30");
         let packet = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"guild_relay","arguments":input}});
+            "params":{"name":"guild_relay","_meta":{"threadId":"analysis"},"arguments":input}});
         let caller = Caller::Agent(Some("analysis".into()));
         let reply = McpSession::default()
             .rpc(&mut runtime, &caller, packet)

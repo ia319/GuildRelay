@@ -141,6 +141,17 @@ pub fn conversations() -> Result<Vec<Conversation>, Failure> {
     Ok(targets)
 }
 
+/// A shared MCP process must resolve each request independently. A reader
+/// remains pinned to its launcher even when its alias was rejected.
+pub(crate) fn request_target(params: &serde_json::Value, launcher: Option<&str>) -> Option<String> {
+    if std::env::var_os("GUILD_RELAY_READER").is_some() {
+        return launcher
+            .filter(|id| Host::resolve(id) == Ok(Host::Reader))
+            .map(str::to_owned);
+    }
+    codex::request_thread(params).map(str::to_owned)
+}
+
 /// Only the launcher supplies this identity. A configured reader takes
 /// precedence even if its alias is invalid, to prevent a privilege fallback.
 pub fn current_target() -> Option<String> {

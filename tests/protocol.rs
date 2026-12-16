@@ -66,6 +66,48 @@ fn mcp_handshake_is_quiet_and_identity_cannot_be_forged() {
 }
 
 #[test]
+fn mcp_resolves_each_call_even_in_a_shared_batch() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_guild-relay"));
+    cmd.arg("mcp")
+        .env("CODEX_THREAD_ID", "stale")
+        .env_remove("GUILD_RELAY_READER");
+    let preview = |id, thread: Value| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+        "params":{"name":"guild_relay","_meta":{"threadId":thread},
+        "arguments":{"op":"preview","link":"https://discord.com/channels/1/2"}}})
+    };
+    let mut missing = preview(6, json!(null));
+    missing["params"].as_object_mut().unwrap().remove("_meta");
+    missing["params"]["arguments"]["_meta"] = json!({"threadId":"forged"});
+    let result = exchange(
+        &mut cmd,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+            json!([
+                preview(2, json!("a")),
+                preview(3, json!("b")),
+                preview(4, json!("reader:feed")),
+                preview(5, json!(" "))
+            ]),
+            missing,
+            preview(7, json!(42)),
+        ],
+    );
+    for (i, id) in ["a", "b"].iter().enumerate() {
+        assert_eq!(
+            result[1][i]["result"]["structuredContent"]["spec"]["conversation"],
+            *id
+        );
+    }
+    for denied in [&result[1][2], &result[1][3], &result[2], &result[3]] {
+        assert_eq!(
+            denied["result"]["structuredContent"]["reason"],
+            "missing_host_identity"
+        );
+    }
+}
+
+#[test]
 fn directory_queries_require_launcher_permission_and_strict_arguments() {
     let run = |permission: Option<&str>, inputs: &[Value]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_guild-relay"));

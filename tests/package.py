@@ -134,8 +134,9 @@ assert html.count((root.parent / "assets/guild-relay.svg").read_text(encoding="u
 assert fallback["structuredContent"]["reason"] == "headless_host"
 
 
-def relay_calls(requests, environment):
-    calls = [{"id": i, "method": "tools/call", "params": {"name": "guild_relay", "arguments": args}}
+def relay_calls(requests, environment, *, thread=None):
+    meta = {"threadId": thread} if thread else {}
+    calls = [{"id": i, "method": "tools/call", "params": {"name": "guild_relay", "_meta": meta, "arguments": args}}
              for i, args in enumerate(requests, start=2)]
     return [result["structuredContent"] for result in call_server(calls, environment)]
 
@@ -151,17 +152,17 @@ for query in queries:
     assert query["op"] in operations and f"`{query['op']}`" in skill
 
 # An invalid profile ID keeps the enabled path offline and out of the credential store.
-env.update(CODEX_THREAD_ID="example", GUILD_RELAY_BOT_ID="invalid")
+env.update(CODEX_THREAD_ID="stale", GUILD_RELAY_BOT_ID="invalid")
 status, window, preview = relay_calls([
     {"op": "status"}, {"op": "open_local"},
     {"op": "preview", "link": "https://discord.com/channels/3/9"},
-], env)
+], env, thread="example")
 assert status["reason"] == "invalid_bot_id" and status["next_action"] == "check_launcher"
 assert window["reason"] == "headless_host"
 assert preview["status"] == "preview" and preview["access_checked"] is False
 assert preview["spec"]["conversation"] == "example" and "request_id" not in preview
 for setting, reason in [("0", "discovery_disabled"), ("1", "invalid_bot_id")]:
     env["GUILD_RELAY_DISCOVERY"] = setting
-    answers = relay_calls(queries, env)
+    answers = relay_calls(queries, env, thread="example")
     assert [reply["reason"] for reply in answers] == [reason] * len(queries)
 print("Verified SHA-256, package contents, listing, setup, offline preview, panel and discovery permissions.")

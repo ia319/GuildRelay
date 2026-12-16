@@ -16,6 +16,12 @@ pub(crate) fn current_thread() -> Option<String> {
     std::env::var("CODEX_THREAD_ID").ok()
 }
 
+pub(crate) fn request_thread(params: &Value) -> Option<&str> {
+    params["_meta"]["threadId"]
+        .as_str()
+        .filter(|id| hosts::Host::resolve(id) == Ok(hosts::Host::Codex))
+}
+
 pub(crate) struct Adapter;
 impl hosts::Adapter for Adapter {
     fn conversations(&self) -> Result<Vec<Conversation>, Failure> {
