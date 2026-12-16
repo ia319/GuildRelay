@@ -32,7 +32,6 @@ pub struct Runtime {
     permissions: HashMap<Id, (Instant, Vec<Accessible>)>,
     pub(crate) topics: HashMap<Id, crate::routing::Topic>,
     next_delivery: Instant,
-    cleanup: Instant,
     credential_check: Instant,
 }
 
@@ -76,7 +75,6 @@ impl Runtime {
             permissions: HashMap::new(),
             topics: HashMap::new(),
             next_delivery: Instant::now(),
-            cleanup: Instant::now(),
             credential_check: Instant::now(),
         })
     }
@@ -403,13 +401,6 @@ impl Runtime {
 
     /// Poll from the owning foreground process. Only the lock holder consumes Gateway events.
     pub fn tick(&mut self) -> Result<()> {
-        if Instant::now() >= self.cleanup {
-            self.catalog
-                .store
-                .db
-                .execute("DELETE FROM inbox WHERE expires_at<=unixepoch()", [])?;
-            self.cleanup = Instant::now() + Duration::from_secs(60);
-        }
         if self.guard.is_none() {
             return Ok(());
         }

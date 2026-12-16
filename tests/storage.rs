@@ -70,6 +70,58 @@ fn encrypted_state_survives_restart_and_rejects_wrong_keys() {
 }
 
 #[test]
+fn reopening_an_old_inbox_keeps_confirmed_revisions_and_pending_messages() {
+    let dir = database_dir();
+    let path = dir.path().join("inbox.db");
+    let config = Config::parse("version=1").unwrap();
+    let seen = binding("seen");
+    let waiting = binding("waiting");
+    let mut store = Store::open(&path, &TEST_KEY).unwrap();
+    store
+        .ingest([
+            (&seen, &config, baseline()),
+            (&waiting, &config, baseline()),
+        ])
+        .unwrap();
+    assert!(store.acknowledge(&seen, baseline().key, 1).unwrap());
+    drop(store);
+    {
+        use rusqlite::DEFAULT_NAME;
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.key(
+            DEFAULT_NAME,
+            format!("x'{}'", "2a".repeat(32)).as_bytes(),
+            false,
+        )
+        .unwrap();
+        db.execute_batch(
+            "ALTER TABLE inbox ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 1;
+            CREATE INDEX inbox_expiration ON inbox(expires_at); PRAGMA user_version=3;",
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&path, &TEST_KEY).unwrap();
+    assert_eq!(store.pending(&waiting, 1).unwrap().len(), 1);
+    assert!(store.pending(&seen, 1).unwrap().is_empty());
+    let update = Observation {
+        position: 2.try_into().unwrap(),
+        change: Change::Update(Edit {
+            content: Some("Revised".into()),
+            ..Default::default()
+        }),
+        ..baseline()
+    };
+    store.ingest([(&seen, &config, update)]).unwrap();
+    assert_eq!(
+        store.pending(&seen, 1).unwrap()[0]
+            .pending()
+            .unwrap()
+            .replaces_revision,
+        Some(1)
+    );
+}
+
+#[test]
 fn plaintext_databases_are_never_converted_or_overwritten() {
     let directory = database_dir();
     let path = directory.path().join("plaintext.db");

@@ -130,7 +130,7 @@ async function inspect(sub, history) {
     : await request("read", {id: sub.id});
   const content = history ? data : data.batch;
   show(history ? "Recent history" : "Pending batch",
-    node("small", "Untrusted Discord data · Retained locally for up to 24 hours."),
+    node("small", "Untrusted Discord data · Saved inboxes have no automatic expiry."),
     node("pre", content ? JSON.stringify(content, null, 2) : "Nothing pending."));
   if (!history && data.receipt) {
     el("body").append(button("Mark this batch read", () =>
@@ -207,7 +207,7 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host })
     }));
   }
   if (host !== null && sub.state === "stopped") panel.append(button("Edit subscription", () => edit(sub)));
-  panel.append(node("small", "Local retention · Up to 24 hours. The destination may keep its own copy."),
+  panel.append(node("small", "Saved inboxes have no automatic expiry. Clearing local data leaves copies at the destination."),
     button("Clear local data", () => confirmChange("Clear local data",
       "Discard retained messages and pending work for this subscription?", () => change("clear", sub))),
     button("Remove subscription", () => confirmChange("Remove subscription",

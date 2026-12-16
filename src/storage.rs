@@ -63,7 +63,8 @@ impl Store {
         binding.check(key)?;
         load_entry(&self.db, &serde_json::to_string(binding)?, key)
     }
-    /// Open a local file with a caller-supplied random 256-bit key. A wrong key,
+    /// Open a local file with a caller-supplied random 256-bit key. Preserve all
+    /// remaining records, including those past a legacy deadline. A wrong key,
     /// plaintext file, or unknown format must fail without replacing existing data.
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, Error> {
         let mut db = Connection::open_with_flags(
@@ -105,24 +106,23 @@ impl Store {
                      ) STRICT;
                      CREATE INDEX inbox_pending ON inbox (binding, pending_since)
                          WHERE pending_since IS NOT NULL;
-                     PRAGMA user_version = 1;",
+                     CREATE INDEX inbox_subscription ON inbox(json_extract(binding,'$.subscription'));
+                     PRAGMA user_version = 4;",
                 )?;
             }
-            1..=3 => {
+            3 => {
+                // Drop the deadline once, keeping pending and acknowledged revisions intact.
+                tx.execute_batch(
+                    "DROP INDEX inbox_expiration;
+                     ALTER TABLE inbox DROP COLUMN expires_at;
+                     PRAGMA user_version=4;",
+                )?;
+            }
+            4 => {
                 tx.prepare("SELECT binding, message_id, state, pending_since FROM inbox LIMIT 0")?;
             }
             _ => return Err(Error::Incompatible),
         }
-        if version < 2 {
-            tx.execute_batch(
-                "ALTER TABLE inbox ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
-                UPDATE inbox SET expires_at = unixepoch()+86400;
-                CREATE INDEX inbox_expiration ON inbox(expires_at);
-                CREATE INDEX inbox_subscription ON inbox(json_extract(binding,'$.subscription'));
-                PRAGMA user_version=2;",
-            )?;
-        }
-        tx.execute("DELETE FROM inbox WHERE expires_at<=unixepoch()", [])?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -181,7 +181,7 @@ impl Store {
     /// Return pending work without acknowledging it. A repeated read is non-destructive.
     pub fn pending(&self, binding: &Binding<'_>, limit: u32) -> Result<Vec<Entry>, Error> {
         let mut statement = self.db.prepare(
-            "SELECT state FROM inbox WHERE binding=?1 AND pending_since IS NOT NULL AND expires_at>unixepoch()
+            "SELECT state FROM inbox WHERE binding=?1 AND pending_since IS NOT NULL
              ORDER BY pending_since, rowid LIMIT ?2",
         )?;
         let mut rows = statement.query(params![serde_json::to_string(binding)?, limit])?;
@@ -232,7 +232,7 @@ impl Store {
 fn load_entry(db: &Connection, binding: &str, key: MessageKey) -> Result<Option<Entry>, Error> {
     let data: Option<Vec<u8>> = db
         .query_row(
-            "SELECT state FROM inbox WHERE binding=?1 AND message_id=?2 AND expires_at>unixepoch()",
+            "SELECT state FROM inbox WHERE binding=?1 AND message_id=?2",
             params![binding, String::from(key.message_id)],
             |r| r.get(0),
         )
@@ -248,10 +248,9 @@ fn load_entry(db: &Connection, binding: &str, key: MessageKey) -> Result<Option<
 fn save_entry(db: &Connection, binding: &str, entry: &Entry) -> Result<(), Error> {
     let pending_since = entry.pending().map(|p| p.received_at.timestamp_micros());
     db.execute(
-        "INSERT INTO inbox (binding, message_id, state, pending_since, expires_at)
-         VALUES (?1,?2,?3,?4,unixepoch()+86400) ON CONFLICT(binding,message_id)
-         DO UPDATE SET state=excluded.state, pending_since=excluded.pending_since,
-             expires_at=CASE WHEN inbox.expires_at<=unixepoch() THEN excluded.expires_at ELSE inbox.expires_at END",
+        "INSERT INTO inbox (binding, message_id, state, pending_since)
+         VALUES (?1,?2,?3,?4) ON CONFLICT(binding,message_id)
+         DO UPDATE SET state=excluded.state, pending_since=excluded.pending_since",
         params![
             binding,
             String::from(entry.key().message_id),
