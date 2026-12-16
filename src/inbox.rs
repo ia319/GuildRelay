@@ -169,6 +169,37 @@ impl Entry {
         Decision::Pending
     }
 
+    /// Recompute scheduling without inventing a Discord revision. A changed filter
+    /// cannot silently consume an excluded item or turn it into a delivery.
+    pub(crate) fn reschedule(&mut self, config: &Config) -> bool {
+        let Some(pending) = self.pending.as_mut() else {
+            return true;
+        };
+        let (mode, busy_policy) = if let Some(message) = self.state.message() {
+            let own = matches!(message.author, Author::Bot {id} if id == self.key.bot_id);
+            if (own && config.scope.ignore_self) || !config.filter.matches(message) {
+                return false;
+            }
+            match &pending.notice {
+                Notice::Created => config.strategy(message, Trigger::Create, &[]),
+                Notice::Updated { changed_fields } => {
+                    config.strategy(message, Trigger::Update, changed_fields)
+                }
+                _ => return false,
+            }
+        } else {
+            let mode = if config.delivery.mode == Mode::OnDemand {
+                Mode::OnDemand
+            } else {
+                Mode::Immediate
+            };
+            (mode, BusyPolicy::Steer)
+        };
+        pending.mode = mode;
+        pending.busy_policy = busy_policy;
+        true
+    }
+
     fn remember_unconfirmed(&mut self) {
         if self.confirmed.is_some() {
             return;

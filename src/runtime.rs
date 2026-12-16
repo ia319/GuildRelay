@@ -224,8 +224,8 @@ impl Runtime {
         Ok(())
     }
 
-    /// A local edit keeps the grant's routing key. Approved changes discard
-    /// retained data so pending bodies cannot bypass a narrower filter.
+    /// Configuration changes preserve existing records and never re-enroll
+    /// an exact message from a fresh snapshot.
     pub(crate) fn apply(
         &mut self,
         spec: Spec,
@@ -233,17 +233,9 @@ impl Runtime {
         fetch: fn(&Account, &str) -> access::Result<Value>,
     ) -> Result<Subscription> {
         spec.validate()?;
-        if let Some(old) = &edit
-            && (old.state != State::Stopped
-                || old.spec.conversation != spec.conversation
-                || old.spec.guild != spec.guild
-                || old.spec.channel != spec.channel
-                || old.spec.selection.message != spec.selection.message)
-        {
-            return Err(Error::Conflict);
-        }
         let source = self.allowed(spec.guild, spec.channel)?;
         if (spec.selection.allow_history
+            || spec.selection.message.is_some()
             || spec.config.attachments.mode == crate::config::AttachmentMode::Automatic)
             && !source.history
         {
@@ -252,10 +244,11 @@ impl Runtime {
         if !matches!(source.kind, 0 | 5 | 10 | 11 | 15 | 16) {
             return Err(Error::Invalid);
         }
+        if let Some(mut old) = edit {
+            old.source_name = Some(source.name);
+            return self.catalog.edit(old, spec);
+        }
         let baseline = if let Some(id) = spec.selection.message {
-            if !source.history {
-                return Err(Error::Denied);
-            }
             let mut message = fetch(
                 &self.account,
                 &format!("channels/{}/messages/{id}", spec.channel),
@@ -287,18 +280,7 @@ impl Runtime {
         } else {
             None
         };
-        let sub = if let Some(mut old) = edit {
-            old.spec = spec;
-            old.source_name = Some(source.name);
-            self.catalog.discard(&old, false)?;
-            let current = self.catalog.get(&old.id)?;
-            if current.version != old.version + 1 {
-                return Err(Error::Conflict);
-            }
-            current
-        } else {
-            self.catalog.create(spec, Some(source.name))?
-        };
+        let sub = self.catalog.create(spec, Some(source.name))?;
         if let Some(observation) = baseline {
             let binding = sub.binding();
             self.catalog.store.ingest_guarded(

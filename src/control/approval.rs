@@ -187,20 +187,13 @@ impl Approval {
             }
             Intent::Delivery { binding, mode } => {
                 let (id, version) = binding.ok_or(Error::Denied)?;
-                let mut sub = rt.catalog.get(&id)?;
-                if sub.version != version
-                    || sub.state != State::Stopped
-                    || sub.in_flight.is_some()
-                    || sub.collection.is_some()
-                    || rt.catalog.count(&sub)? != 0
-                {
+                let sub = rt.catalog.get(&id)?;
+                if sub.version != version {
                     return Err(Error::Conflict);
                 }
-                sub.spec.config.delivery.mode = mode;
-                sub.spec.validate()?;
-                sub.last_turn = None;
-                rt.catalog.save(&mut sub)?;
-                sub
+                let mut spec = sub.spec.clone();
+                spec.config.delivery.mode = mode;
+                rt.catalog.edit(sub, spec)?
             }
         };
         let mut result = json!({"status":"approved","state":"stopped"});

@@ -39,6 +39,8 @@ pub enum Error {
     Denied,
     #[error("subscription changed, reload before retrying")]
     Conflict,
+    #[error("review retained work before changing the subscription scope or filters")]
+    RetainedWork,
     #[error("resolve the uncertain delivery before continuing")]
     Uncertain,
     #[error(transparent)]
@@ -382,6 +384,56 @@ impl Catalog {
         Ok(())
     }
 
+    /// Reconfigure a stopped binding and its complete pending set atomically.
+    /// Include shadowed routes: removing a narrower grant can reveal them later.
+    pub(crate) fn edit(&mut self, mut sub: Subscription, spec: Spec) -> Result<Subscription> {
+        if sub.state != State::Stopped
+            || sub.in_flight.is_some()
+            || sub.collection.is_some()
+            || sub.spec.guild != spec.guild
+            || sub.spec.channel != spec.channel
+            || sub.spec.conversation != spec.conversation
+            || sub.spec.selection.message != spec.selection.message
+        {
+            return Err(Error::Conflict);
+        }
+        spec.validate()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let old = std::mem::replace(&mut sub.spec, spec);
+        self.save(&mut sub)?;
+        // Old role projections and selected embed fields cannot be reconstructed
+        // from a cached message. Keep the entire grant unchanged if in doubt.
+        let incompatible = old.selection != sub.spec.selection
+            || old.config.scope.include_public_threads
+                != sub.spec.config.scope.include_public_threads
+            || old.config.role_filters().ne(sub.spec.config.role_filters());
+        let mut count = 0;
+        {
+            let mut stmt=tx.prepare("SELECT rowid,state FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND pending_since IS NOT NULL")?;
+            let mut rows = stmt.query([&sub.id])?;
+            while let Some(row) = rows.next()? {
+                count += 1;
+                let mut entry: crate::inbox::Entry =
+                    serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                if incompatible
+                    || count > sub.spec.config.delivery.max_pending_messages.get()
+                    || !entry.reschedule(&sub.spec.config)
+                {
+                    return Err(Error::RetainedWork);
+                }
+                tx.execute(
+                    "UPDATE inbox SET state=?1 WHERE rowid=?2",
+                    params![serde_json::to_vec(&entry)?, row.get::<_, i64>(0)?],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(sub)
+    }
+
     pub fn control(
         &self,
         id: &str,
@@ -676,6 +728,49 @@ impl Catalog {
 mod tests {
     use super::*;
     use crate::message::Observation;
+    #[test]
+    fn stopped_edits_reschedule_compatible_work_and_roll_back_exclusions() {
+        let mut catalog = Catalog::in_memory(&Account::synthetic()).unwrap();
+        let spec: Spec =
+            serde_json::from_value(json!({"guild":"2","channel":"3","conversation":"target",
+            "config":{"version":1,"delivery":{"mode":"on_demand"}}}))
+            .unwrap();
+        let sub = catalog.grant(spec.clone()).unwrap();
+        for id in ["4", "5"] {
+            let obs:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":id},
+                "position":1,"received_at":"2026-01-01T00:00:00Z","change":{"type":"message.create","data":{
+                "author":{"type":"user","id":"9"},"content":id,"created_at":"2026-01-01T00:00:00Z",
+                "mentions":[],"embeds":[],"attachments":[]}}})).unwrap();
+            catalog
+                .store
+                .ingest([(&sub.binding(), &spec.config, obs)])
+                .unwrap();
+        }
+        let mut next = spec.clone();
+        next.config.delivery.mode = crate::config::Mode::Immediate;
+        next.config.filter.exclude_keywords.push("5".into());
+        assert!(matches!(
+            catalog.edit(sub.clone(), next.clone()),
+            Err(Error::RetainedWork)
+        ));
+        assert_eq!(catalog.get(&sub.id).unwrap().spec, spec);
+        assert!(
+            catalog
+                .pending(&sub)
+                .unwrap()
+                .iter()
+                .all(|e| e.pending().unwrap().mode == crate::config::Mode::OnDemand)
+        );
+        next.config.filter.exclude_keywords.clear();
+        let saved = catalog.edit(sub, next).unwrap();
+        let rows = catalog.pending(&saved).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|e| e.pending().unwrap().mode == crate::config::Mode::Immediate)
+        );
+    }
+
     #[test]
     fn reopening_the_catalog_keeps_pending_messages_and_exact_read_receipts() {
         let account = Account::synthetic();

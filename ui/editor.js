@@ -217,7 +217,7 @@ function edit(sub) {
     show("Approve subscription", node("h3", "#" + checked.source.name + " → " + to),
       node("p", deliveryConsent(checked.spec.config.delivery.mode)),
       node("pre", JSON.stringify(checked.spec, null, 2)), actions);
-    if (sub) actions.before(node("p", "Saving replaces these settings and clears the previous local message cache and pending work.", "blocked"));
+    if (sub) actions.before(node("p", "Saved messages stay in the inbox. If pending messages conflict with these settings, the edit will stop for review.", "blocked"));
   }, "primary");
   form.append(preview);
   form.onsubmit = event => { event.preventDefault(); preview.click(); };
