@@ -95,6 +95,7 @@ impl Item {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     List {},
+    Profiles {},
     Targets {
         search: Option<String>,
     },
@@ -240,6 +241,9 @@ impl Command {
                     rt.catalog.count(&sub)?
                 )
             }
+            Self::Profiles {} => {
+                "List the names and IDs of saved bots available to this launcher.".into()
+            }
             Self::List {} => "List subscription IDs, sources, destinations, delivery settings \
                 and status for this bot. No message access."
                 .into(),
@@ -260,6 +264,7 @@ impl Command {
     pub fn needs_confirmation(&self, authorized: bool) -> bool {
         match self {
             Self::Authorize {}
+            | Self::Profiles {}
             | Self::Diagnose(_)
             | Self::Details(_)
             | Self::Edit { .. }
@@ -285,6 +290,9 @@ impl Command {
     ) -> Result<Value> {
         let caller = requester.scope()?.ok_or(Error::Denied)?;
         match self {
+            Self::Profiles {} => {
+                Ok(json!({"status":"ok","profiles":crate::access::Account::profiles()?}))
+            }
             Self::Diagnose(item) => rt.diagnose(&item.load(rt)?, caller),
             Self::Details(item) => {
                 let sub = item.load(rt)?;

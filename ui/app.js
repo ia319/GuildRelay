@@ -89,10 +89,11 @@ async function connect() {
 async function chooseBot() {
   const generation = presentation;
   const wasOpen = sheet.open;
-  const { profiles } = await request("profiles");
+  const { profiles } = bridge.global ? await request("manage", {action:"profiles"}) : await request("profiles");
   if (presentation !== generation || sheet.open !== wasOpen) return;
   const choices = profiles.map(profile => button(profile.name + " · " + profile.id, async () => {
-    await request("select_bot", {bot_id:profile.id});
+    if (bridge.global) await request("manage", {action:"select_bot", bot_id:profile.id});
+    else await request("select_bot", {bot_id:profile.id});
     selected = undefined;
     sheet.close();
     await refresh();
@@ -389,7 +390,8 @@ async function refresh() {
     el("privacy").hidden = ready || noTarget || gated;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
-    el("account").hidden = !ready || !bridge.local;
+    el("account").hidden = bridge.global ? !ready && !gated : !ready || !bridge.local;
+    el("account").textContent = bridge.global ? "Choose bot" : "Settings";
     el("connection").dataset.state = ready ? data.connection : "offline";
     el("connection").textContent = gated || (bridge.global && ready) ? data.bot :
       ready ? data.bot + " · " + data.connection :
@@ -422,7 +424,7 @@ sheet.onclose = () => {
     delete el("body").dataset.request;
   }
 };
-action(el("account"), settings);
+action(el("account"), bridge.global ? chooseBot : settings);
 action(el("savedBots"), chooseBot);
 action(el("connect"), connect);
 action(el("removeInvalid"), () => confirmChange("Remove invalid connection",

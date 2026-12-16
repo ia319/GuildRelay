@@ -22,6 +22,7 @@ struct Change {
 }
 
 enum Intent {
+    Select(Id),
     Manage(Command),
     Create {
         spec: Box<Spec>,
@@ -37,7 +38,7 @@ pub(super) struct Approval {
     pub call: Value,
     pub id: String,
     pub expires: Instant,
-    requester: super::Caller,
+    pub(super) requester: super::Caller,
     bot: Id,
     user: Id,
     start: bool,
@@ -78,6 +79,20 @@ impl Approval {
                 change.start,
                 description,
             )
+        } else if op == Some(json!("manage")) && args["action"] == "select_bot" {
+            let bot: Id = serde_json::from_value(args["bot_id"].clone())?;
+            if args != json!({"action":"select_bot","bot_id":bot})
+                || crate::profiles::launcher_bot()?.is_some_and(|id| id != bot)
+            {
+                return Err(Error::Denied);
+            }
+            (
+                Intent::Select(bot),
+                false,
+                format!(
+                    "Select saved bot {bot} for this caller only. End its temporary management access."
+                ),
+            )
         } else if op == Some(json!("manage")) {
             let (command, details) = Command::prepare(rt, args)?;
             (Intent::Manage(command), false, details)
@@ -116,7 +131,7 @@ impl Approval {
         } else {
             return Err(Error::Invalid);
         };
-        let action = if matches!(intent, Intent::Manage(_)) {
+        let action = if matches!(intent, Intent::Manage(_) | Intent::Select(_)) {
             "Subscription management"
         } else if start {
             "Save and start monitoring now"
@@ -162,7 +177,12 @@ impl Approval {
 
     /// Consume the request before any write. A failed start leaves the approved
     /// binding stopped and cannot replay consent against a different version.
-    pub fn approve(self, rt: &mut Runtime, grants: &mut Vec<Access>) -> Result<Value> {
+    pub fn approve(
+        self,
+        rt: &mut Runtime,
+        grants: &mut Vec<Access>,
+        selected: &mut std::collections::HashMap<super::Caller, Runtime>,
+    ) -> Result<Value> {
         if self.expires <= Instant::now()
             || self.bot != rt.account.bot
             || self.user != rt.account.user
@@ -172,6 +192,17 @@ impl Approval {
         }
         let caller = self.requester.scope()?.ok_or(Error::Denied)?;
         let mut saved = match self.intent {
+            Intent::Select(bot) => {
+                if rt.temporary || rt.owns_listeners()? {
+                    return Err(Error::Conflict);
+                }
+                let account = access::Account::saved_for(bot)?;
+                let result = json!({"status":"ok","bot_id":bot,"bot":account.name});
+                let next = Runtime::open(account, false)?;
+                grants.retain(|g| !g.matches(rt, &self.requester));
+                selected.insert(self.requester, next);
+                return Ok(result);
+            }
             Intent::Manage(command) => return command.execute(rt, &self.requester, grants),
             Intent::Create {
                 spec,
