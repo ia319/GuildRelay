@@ -78,8 +78,7 @@ impl Approval {
                 description,
             )
         } else if op == Some(json!("manage")) {
-            let command: Command = serde_json::from_value(args)?;
-            let details = command.description();
+            let (command, details) = Command::prepare(rt, args)?;
             (Intent::Manage(command), false, details)
         } else if op == Some(json!("apply")) {
             let start = args
