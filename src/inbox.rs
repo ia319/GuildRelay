@@ -172,7 +172,7 @@ impl Entry {
     /// Recompute scheduling without inventing a Discord revision. A changed filter
     /// cannot silently consume an excluded item or turn it into a delivery.
     pub(crate) fn reschedule(&mut self, config: &Config) -> bool {
-        let Some(pending) = self.pending.as_mut() else {
+        let Some(pending) = self.pending.as_mut().or(self.deferred_withdrawal.as_mut()) else {
             return true;
         };
         let (mode, busy_policy) = if let Some(message) = self.state.message() {

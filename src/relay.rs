@@ -412,13 +412,24 @@ impl Catalog {
             || old.config.role_filters().ne(sub.spec.config.role_filters());
         let mut count = 0;
         {
-            let mut stmt=tx.prepare("SELECT rowid,state FROM inbox WHERE json_extract(binding,'$.subscription')=?1 AND pending_since IS NOT NULL")?;
-            let mut rows = stmt.query([&sub.id])?;
+            // A late receipt can activate a deferred withdrawal. It has no
+            // pending timestamp yet but must follow a change of delivery mode.
+            let mut stmt = tx.prepare(
+                "SELECT rowid,state FROM inbox WHERE json_extract(binding,'$.subscription')=?1
+                 AND (pending_since IS NOT NULL OR
+                    (?2 AND json_type(CAST(state AS TEXT), '$.deferred_withdrawal')='object'))",
+            )?;
+            let mut rows = stmt.query(params![
+                sub.id,
+                old.config.delivery.mode != sub.spec.config.delivery.mode
+            ])?;
             while let Some(row) = rows.next()? {
-                count += 1;
                 let mut entry: crate::inbox::Entry =
                     serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
-                if incompatible
+                if entry.pending().is_some() {
+                    count += 1;
+                }
+                if (incompatible && entry.message().is_some())
                     || count > sub.spec.config.delivery.max_pending_messages.get()
                     || !entry.reschedule(&sub.spec.config)
                 {
@@ -821,6 +832,43 @@ mod tests {
         );
         drop(first);
         assert_eq!(open().get(&resumed.id).unwrap().version, resumed.version);
+    }
+
+    #[test]
+    fn deferred_withdrawals_follow_the_approved_mode_even_after_a_late_receipt() {
+        let mut db = Catalog::in_memory(&Account::synthetic()).unwrap();
+        let mut spec: Spec =
+            serde_json::from_value(json!({"guild":"2","channel":"3","conversation":"a",
+            "config":{"version":1,"delivery":{"mode":"immediate"}}}))
+            .unwrap();
+        let grant = db.grant(spec.clone()).unwrap();
+        let create:Observation=serde_json::from_value(json!({"key":{"bot_id":"1","guild_id":"2","channel_id":"3","message_id":"4"},
+            "position":1,"received_at":"2026-01-01T00:00:00Z","change":{"type":"message.create","data":{
+            "author":{"type":"user","id":"9"},"content":"first","created_at":"2026-01-01T00:00:00Z",
+            "mentions":[],"embeds":[],"attachments":[]}}})).unwrap();
+        db.store
+            .ingest([(&grant.binding(), &spec.config, create.clone())])
+            .unwrap();
+        let receipt: Receipt =
+            serde_json::from_value(db.read(&grant).unwrap()["receipt"].clone()).unwrap();
+        let deletion = Observation {
+            change: crate::message::Change::Delete,
+            position: 2.try_into().unwrap(),
+            ..create
+        };
+        db.store
+            .ingest([(&grant.binding(), &spec.config, deletion)])
+            .unwrap();
+        assert_eq!(db.count(&grant).unwrap(), 0);
+        spec.config.delivery.mode = crate::config::Mode::OnDemand;
+        let edited = db.edit(grant, spec).unwrap();
+        db.acknowledge(&edited, &receipt).unwrap();
+        let pending = db.pending(&edited).unwrap();
+        assert_eq!(
+            pending[0].pending().unwrap().mode,
+            crate::config::Mode::OnDemand
+        );
+        assert!(pending[0].message().is_none());
     }
 
     #[test]
