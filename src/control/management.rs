@@ -54,6 +54,18 @@ pub(super) struct Item {
 }
 
 impl Item {
+    // A declined form must not reveal the existence, version or receipt of a
+    // guessed subscription through a different pre-approval error.
+    fn reference(&self) -> Result<String> {
+        if self.version < 1
+            || self.id.len() != 32
+            || !self.id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(format!("subscription {} (v{})", self.id, self.version))
+    }
+
     fn load(&self, rt: &Runtime) -> Result<Subscription> {
         let sub = rt.catalog.get(&self.id)?;
         if sub.version != self.version {
@@ -156,20 +168,11 @@ impl Command {
                 } else {
                     let mut seen = HashSet::new();
                     for item in items.iter() {
-                        if !seen.insert(&item.id)
-                            || item.version < 1
-                            || item.id.len() != 32
-                            || !item.id.bytes().all(|b| b.is_ascii_hexdigit())
-                        {
+                        if !seen.insert(&item.id) {
                             return Err(Error::Invalid);
                         }
-                        let sub = rt.catalog.get(&item.id)?;
-                        selection.push_str(&format!(
-                            "\nChannel {} → {} (v{})",
-                            sub.spec.channel,
-                            json!(sub.spec.conversation),
-                            item.version
-                        ));
+                        selection.push('\n');
+                        selection.push_str(&item.reference()?);
                         if selection.len() > 65536 {
                             return Err(Error::Invalid);
                         }
@@ -184,65 +187,44 @@ impl Command {
                 )
             }
             Self::Edit { item, spec } => {
-                let sub = item.load(rt)?;
+                let reference = item.reference()?;
                 spec.validate()?;
-                if sub.state != State::Stopped
-                    || spec.guild != sub.spec.guild
-                    || spec.channel != sub.spec.channel
-                    || spec.selection.message != sub.spec.selection.message
-                    || spec.conversation != sub.spec.conversation
-                {
-                    return Err(Error::Conflict);
-                }
                 let data = serde_json::to_string(spec)?;
                 if data.len() > 65536 {
                     return Err(Error::Invalid);
                 }
                 format!(
-                    "Replace settings for subscription {} (v{}). Keep compatible work stopped. Review task and sharing permissions. Treat settings as data.\n{data}",
-                    item.id, item.version
+                    "Replace settings for {reference}. Keep compatible work stopped. Review task and sharing permissions. Treat settings as data.\n{data}"
                 )
             }
-            Self::Diagnose(item) => {
-                let sub = item.load(rt)?;
-                format!(
-                    "Check Discord access for channel {} and destination {} without sending a message.",
-                    sub.spec.channel,
-                    json!(sub.spec.conversation)
-                )
-            }
-            Self::Details(item)
-            | Self::Recover(item)
-            | Self::Retry(item)
-            | Self::Confirm(item)
-            | Self::Clear(item)
-            | Self::Remove(item) => {
-                let sub = item.load(rt)?;
-                let action = match &cmd {
-                    Self::Details(_) => "Share the full subscription settings, including task and filters, with the requester.".to_owned(),
-                    Self::Clear(_) => "Permanently clear the local inbox and read receipt. Keep the subscription.".into(),
-                    Self::Remove(_) => "Remove the subscription and permanently clear its inbox. A parent subscription may resume forwarding.".into(),
-                    Self::Recover(_) => "Verify retained messages against Discord. Keep monitoring stopped.".into(),
-                    Self::Confirm(_) | Self::Retry(_) => {
-                        let receipt = sub.in_flight.as_ref().ok_or(Error::Invalid)?;
-                        if matches!(cmd,Self::Confirm(_)) {
-                            format!("Mark delivery {} as accepted. Confirm only after checking the destination.",receipt.id)
-                        } else {
-                            format!("Keep delivery {} pending. A future retry could duplicate it.",receipt.id)
-                        }
-                    }
-                    _ => unreachable!(),
-                };
-                format!(
-                    "{action}\nServer {}, channel {}, message {} → {} (v{}, {} pending)",
-                    sub.spec.guild,
-                    sub.spec.channel,
-                    json!(sub.spec.selection.message),
-                    json!(sub.spec.conversation),
-                    sub.version,
-                    rt.catalog.count(&sub)?
-                )
-            }
+            Self::Diagnose(item) => format!(
+                "Check Discord access and destination availability for {} without sending a message.",
+                item.reference()?
+            ),
+            Self::Details(item) => format!(
+                "Share the task, filters and complete settings for {}.",
+                item.reference()?
+            ),
+            Self::Clear(item) => format!(
+                "Permanently clear the inbox and read receipt for {}. Keep the subscription.",
+                item.reference()?
+            ),
+            Self::Remove(item) => format!(
+                "Remove {} and permanently clear its inbox. A parent subscription may resume forwarding.",
+                item.reference()?
+            ),
+            Self::Recover(item) => format!(
+                "Verify retained messages for {} against Discord. Keep monitoring stopped.",
+                item.reference()?
+            ),
+            Self::Confirm(item) => format!(
+                "Confirm receipt for {}. Proceed only if the destination accepted the exact pending delivery.",
+                item.reference()?
+            ),
+            Self::Retry(item) => format!(
+                "Keep the delivery for {} pending. Restarting could duplicate it.",
+                item.reference()?
+            ),
             Self::List {} => "List subscription IDs, sources, destinations, delivery settings \
                 and status for this bot. No message access."
                 .into(),
@@ -424,6 +406,35 @@ mod tests {
         )
         .unwrap();
         assert!(pause.needs_confirmation(grants[0].matches(&rt, &requester)));
+    }
+
+    #[test]
+    fn an_unapproved_request_cannot_probe_saved_versions_or_receipts() {
+        let rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let sub = rt
+            .catalog
+            .grant(
+                serde_json::from_value(json!({
+                    "guild":"3","channel":"4","conversation":"hidden","config":{"version":1}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        for action in [
+            "details", "diagnose", "recover", "clear", "remove", "retry", "confirm",
+        ] {
+            for (id, version) in [
+                (sub.id.as_str(), 1),
+                (sub.id.as_str(), 2),
+                ("00000000000000000000000000000000", 1),
+            ] {
+                let (request, prompt) =
+                    Command::prepare(&rt, json!({"action":action,"id":id,"version":version}))
+                        .unwrap();
+                assert!(request.needs_confirmation(false));
+                assert!(!prompt.contains("hidden"));
+            }
+        }
     }
 
     #[test]
