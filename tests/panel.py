@@ -1,9 +1,11 @@
 """Exercise the same bundled assets with synthetic transports in Chromium."""
 import os
 from pathlib import Path
+import tomllib
 from playwright.sync_api import sync_playwright
 
 ui = Path(__file__).resolve().parents[1] / "ui"
+version = tomllib.loads((ui.parent / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 
 
 def asset(name):
@@ -15,6 +17,7 @@ def document(bridge):
             .replace("<!-- brand -->", (ui.parent / "assets/guild-relay.svg").read_text(encoding="utf-8"))
             .replace("/* styles */", asset("styles.css"))
             .replace("/* bridge */", asset(f"bridges/{bridge}.js"))
+            .replace("__GUILD_RELAY_VERSION__", version)
             .replace("/* editor */", asset("editor.js") if bridge == "webview" else "")
             .replace("/* app */", asset("app.js")))
 
@@ -203,6 +206,7 @@ def embedded(page):
         if (!id) return;
         let result;
         if (method === "ui/initialize") {
+          window.appInfo = params.appInfo;
           result = {protocolVersion:params.protocolVersion, hostContext:{theme:"dark"}};
         } else if (method === "tools/call") {
           commands.push(params.arguments.op);
@@ -218,6 +222,7 @@ def embedded(page):
     frame = page.frames[1]
     frame.set_content(document("mcp-apps"))
     frame.wait_for_selector("#controls button")
+    assert page.evaluate("window.appInfo") == {"name": "GuildRelay", "version": version}
     assert frame.evaluate("document.documentElement.style.colorScheme") == "dark"
     assert frame.locator("#account").is_hidden()
     assert page.evaluate("commands") == ["status"]

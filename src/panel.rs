@@ -29,6 +29,7 @@ pub(crate) fn read(uri: &Value) -> Option<Value> {
         .replace("<!-- brand -->", include_str!("../assets/guild-relay.svg"))
         .replace("/* styles */", include_str!("../ui/styles.css"))
         .replace("/* bridge */", include_str!("../ui/bridges/mcp-apps.js"))
+        .replace("__GUILD_RELAY_VERSION__", env!("CARGO_PKG_VERSION"))
         .replace("/* editor */", "")
         .replace("/* app */", include_str!("../ui/app.js"));
     Some(json!({"contents":[{"uri":URI,"mimeType":MIME,"text":html}]}))

@@ -45,7 +45,7 @@ const bridge = (() => {
   });
 
   const ready = rpc("ui/initialize", {
-    appInfo: {name: "GuildRelay", version: "0.1.0"}, appCapabilities: {}, protocolVersion: version
+    appInfo: {name: "GuildRelay", version: "__GUILD_RELAY_VERSION__"}, appCapabilities: {}, protocolVersion: version
   }, 5000).then(result => {
     if (result?.protocolVersion !== version) throw new Error("Unsupported host. Run guild-relay panel locally.");
     theme(result.hostContext);

@@ -145,6 +145,7 @@ assert scheme == "data:image/svg+xml;base64"
 assert base64.b64decode(icon, validate=True) == (root.parent / "assets/guild-relay.svg").read_bytes()
 html = panel["contents"][0]["text"]
 assert "ui/initialize" in html and "window.ipc" not in html
+assert f'version: "{version}"' in html and "__GUILD_RELAY_VERSION__" not in html
 assert html.count((root.parent / "assets/guild-relay.svg").read_text(encoding="utf-8")) == 2
 assert fallback["structuredContent"]["reason"] == "headless_host"
 
