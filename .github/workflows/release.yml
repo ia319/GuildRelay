@@ -164,5 +164,5 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           sha256sum --check --strict ./*.zip.sha256
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --notes "Windows signing: $WINDOWS. macOS signing and notarization: $MACOS." \
+            --notes "[Release notes and upgrade instructions]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/CHANGELOG.md) for commit $GITHUB_SHA. Windows signing: $WINDOWS. macOS signing and notarization: $MACOS." \
             ./*.zip ./*.zip.sha256
