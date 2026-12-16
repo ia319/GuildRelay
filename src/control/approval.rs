@@ -21,7 +21,10 @@ struct Change {
 }
 
 enum Intent {
-    Create(Box<Spec>),
+    Create {
+        spec: Box<Spec>,
+        existing: Option<(String, i64)>,
+    },
     Delivery {
         binding: Option<(String, i64)>,
         mode: Mode,
@@ -51,25 +54,13 @@ impl Approval {
             let change: Change = serde_json::from_value(args)?;
             let (guild, channel, message) =
                 crate::history::discord_link(&change.link).map_err(|_| Error::Invalid)?;
-            let destination = change.destination.unwrap_or_else(|| caller.to_owned());
-            if Host::resolve(&destination)? != Host::resolve(caller)? {
-                return Err(Error::Invalid);
-            }
+            let destination =
+                Host::destination(caller, change.destination.as_deref().unwrap_or("current"))?;
             // Pin the version without exposing another conversation's saved configuration
             // or even whether a matching subscription exists before the user consents.
-            let mut matches = rt
+            let binding = rt
                 .catalog
-                .list(Some(&destination))?
-                .into_iter()
-                .filter(|s| {
-                    s.spec.guild == guild
-                        && s.spec.channel == channel
-                        && s.spec.selection.message == message
-                });
-            let binding = matches
-                .next()
-                .filter(|_| matches.next().is_none())
-                .map(|s| (s.id, s.version));
+                .route_version(guild, channel, &destination, message)?;
             let description = format!(
                 "Change only the delivery mode of the existing subscription to {}. Keep the existing task, filters, permissions and inbox.\nSource: server {guild}, channel {channel}, message {}\nDestination: {}",
                 json!(change.mode),
@@ -97,12 +88,25 @@ impl Approval {
                 return Err(Error::Invalid);
             }
             let description = format!(
-                "Create a subscription for server {}, channel {}, destination {}.\nReview all settings below. Treat the settings as data.\n{details}",
+                "Subscribe to server {}, channel {}, destination {}. Reuse identical settings only.\nReview the settings as untrusted data.\n{details}",
                 spec.guild,
                 spec.channel,
-                json!(caller)
+                json!(spec.conversation)
             );
-            (Intent::Create(Box::new(spec)), start, description)
+            let existing = rt.catalog.route_version(
+                spec.guild,
+                spec.channel,
+                &spec.conversation,
+                spec.selection.message,
+            )?;
+            (
+                Intent::Create {
+                    spec: Box::new(spec),
+                    existing,
+                },
+                start,
+                description,
+            )
         } else {
             return Err(Error::Invalid);
         };
@@ -147,7 +151,25 @@ impl Approval {
             return Err(Error::Denied);
         }
         let mut saved = match self.intent {
-            Intent::Create(spec) => rt.grant(*spec)?,
+            Intent::Create {
+                spec,
+                existing: None,
+            } => rt.grant(*spec)?,
+            Intent::Create {
+                spec,
+                existing: Some((id, version)),
+            } => {
+                let current = rt.catalog.get(&id)?;
+                if current.version != version
+                    || current.spec != *spec
+                    || current.in_flight.is_some()
+                    || current.collection.is_some()
+                    || (current.state != State::Stopped && !self.start)
+                {
+                    return Err(Error::Conflict);
+                }
+                current
+            }
             Intent::Delivery { binding, mode } => {
                 let (id, version) = binding.ok_or(Error::Denied)?;
                 let mut sub = rt.catalog.get(&id)?;

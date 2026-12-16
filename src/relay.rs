@@ -290,16 +290,51 @@ impl Catalog {
         self.create(spec, None)
     }
 
-    pub(crate) fn create(&self, spec: Spec, source_name: Option<String>) -> Result<Subscription> {
-        spec.validate()?;
-        let routing = serde_json::to_string(&(
+    fn route(
+        &self,
+        guild: Id,
+        channel: Id,
+        destination: &str,
+        message: Option<Id>,
+    ) -> Result<String> {
+        Ok(serde_json::to_string(&(
             self.user,
             self.bot,
+            guild,
+            channel,
+            destination,
+            message,
+        ))?)
+    }
+
+    /// Pin the matching version for confirmation without loading unrelated subscriptions.
+    pub(crate) fn route_version(
+        &self,
+        guild: Id,
+        channel: Id,
+        destination: &str,
+        message: Option<Id>,
+    ) -> Result<Option<(String, i64)>> {
+        let route = self.route(guild, channel, destination, message)?;
+        Ok(self
+            .store
+            .db
+            .query_row(
+                "SELECT id, version FROM bindings WHERE routing=?1",
+                [route],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn create(&self, spec: Spec, source_name: Option<String>) -> Result<Subscription> {
+        spec.validate()?;
+        let routing = self.route(
             spec.guild,
             spec.channel,
             &spec.conversation,
             spec.selection.message,
-        ))?;
+        )?;
         let id = format!(
             "{:032x}",
             u128::from_le_bytes(access::random_key()?[..16].try_into().unwrap())

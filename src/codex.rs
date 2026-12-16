@@ -19,6 +19,21 @@ pub(crate) fn request_thread(params: &Value) -> Option<&str> {
         .filter(|id| hosts::Host::resolve(id) == Ok(hosts::Host::Codex))
 }
 
+/// Normalize a desktop deep link without accepting a different host, extra
+/// path components or URL options as part of a conversation ID.
+pub(crate) fn destination(input: &str) -> Result<&str, Failure> {
+    let id = input.strip_prefix("codex://threads/").unwrap_or(input);
+    if id.is_empty()
+        || id.len() > 200
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(Failure::InvalidTarget);
+    }
+    Ok(id)
+}
+
 pub(crate) fn panel_tool() -> Value {
     // Codex can discover entrypoints before it advertises an embedded renderer.
     // Only the subsequent open call needs to choose a presentation mode.

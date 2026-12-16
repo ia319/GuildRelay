@@ -116,6 +116,19 @@ impl Host {
         }
     }
 
+    /// Resolve an explicit destination separately from the trusted requester.
+    /// A named reader cannot delegate to any other conversation.
+    pub(crate) fn destination(caller: &str, requested: &str) -> Result<String, Failure> {
+        let host = Self::resolve(caller)?;
+        if requested == "current" || requested == caller {
+            return Ok(caller.to_owned());
+        }
+        match host {
+            Self::Codex => Ok(codex::destination(requested)?.to_owned()),
+            Self::Reader => Err(Failure::InvalidTarget),
+        }
+    }
+
     pub fn default_mode(self) -> Mode {
         match self {
             Self::Codex => Mode::Batch,
