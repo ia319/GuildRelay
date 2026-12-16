@@ -259,8 +259,16 @@ function edit(sub) {
   if (!sub && !bridge.local) {
     const browse = button("Browse Discord", async () => {
       const servers = await directory("guilds");
+      if (!form.isConnected) return;
+      const previous = guild.value;
       guild.replaceChildren(new Option("Select server", ""));
       for (const server of servers) guild.add(new Option(server.name, server.id));
+      if (servers.some(server => server.id === previous)) {
+        guild.value = previous;
+      } else {
+        channel.replaceChildren(new Option("Select channel", ""));
+        channel.disabled = true;
+      }
       guild.disabled = Boolean(link.value.trim());
       if (!servers.length) notice("No shared servers. Check Discord access.");
     }, "link");

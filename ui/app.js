@@ -214,7 +214,9 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host, l
   }
   if (bridge.global) {
     panel.append(button("View settings", async () => {
+      const generation = ++presentation;
       const {spec} = await request("manage", {action:"details", ...reference(sub)});
+      if (generation !== presentation) return;
       show("Approved settings", node("pre", JSON.stringify(spec, null, 2)));
     }));
   } else {
@@ -223,7 +225,9 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host, l
     panel.append(config);
   }
   if (!bridge.local) panel.append(button("Check delivery", async () => {
+    const generation = ++presentation;
     const report = await request("manage", {action:"diagnose", ...reference(sub)});
+    if (generation !== presentation) return;
     show("Delivery check", node("p", "Listener · " + report.listener.replaceAll("_"," ")),
       node("p", "Destination · " + report.target.replaceAll("_"," ")),
       node("p", report.source.visible ? "Discord access verified." : report.source.reason),
@@ -252,7 +256,9 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host, l
     }));
   }
   if (host !== null && sub.state === "stopped") panel.append(button("Edit subscription", async () => {
+    const generation = ++presentation;
     const spec = bridge.global ? (await request("manage", {action:"details", ...reference(sub)})).spec : sub.spec;
+    if (generation !== presentation) return;
     edit({...sub, spec});
   }));
   panel.append(node("small", "Saved inboxes have no automatic expiry. Clearing local data leaves copies at the destination."),
@@ -307,6 +313,7 @@ function render(rows) {
     const article = node("article", null, row === current ? "surface chosen" : "surface");
     const top = node("div", null, "bar");
     const label = button("#" + (sub.source_name || spec.channel), () => {
+      presentation++;
       selected = sub.id;
       render(rows);
       if (matchMedia("(max-width: 720px)").matches) el("list").lastChild.scrollIntoView();
@@ -385,7 +392,10 @@ async function refresh() {
       el("connectLabel").textContent = "Request access";
       el("setup").querySelector("details").hidden = true;
     }
-    if (bridge.global && !ready && snapshot?.management && sheet.open) sheet.close();
+    if (bridge.global && !ready && snapshot?.management) {
+      presentation++;
+      if (sheet.open) sheet.close();
+    }
     el("setup").hidden = ready;
     el("privacy").hidden = ready || noTarget || gated;
     el("lifetime").hidden = !ready;

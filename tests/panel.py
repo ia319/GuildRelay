@@ -305,7 +305,32 @@ def sidebar(page):
     frame.wait_for_selector("text=#News")
     assert not frame.get_by_role("button", name="Read pending").count()
     fits(frame)
+    frame.evaluate("""() => {
+      const send = bridge.send.bind(bridge);
+      bridge.send = input => {
+        if (input.action === 'details') return new Promise(resolve => {
+          window.finishSettings = () => resolve({status:"ok",spec:{}});
+        });
+        if (input.op === "guilds") return Promise.resolve({guilds:window.servers});
+        if (input.op === "channels") return Promise.resolve({channels:[{id:"4",name:"News"}]});
+        if (input.op === "threads") return Promise.resolve({threads:[]});
+        return send(input);
+      };
+      window.servers = [{id:"3",name:"Sample"}];
+    }""")
+    frame.get_by_role("button", name="View settings").click()
     frame.get_by_role("button", name="New subscription").click()
+    frame.evaluate("finishSettings()")
+    frame.get_by_role("button", name="Browse Discord").click()
+    server = frame.get_by_label("Or choose a server")
+    channel = frame.get_by_label("Channel or public thread")
+    server.select_option("3")
+    channel.select_option("4")
+    frame.get_by_role("button", name="Browse Discord").click()
+    assert server.input_value() == "3" and channel.input_value() == "4"
+    frame.evaluate("window.servers=[]")
+    frame.get_by_role("button", name="Browse Discord").click()
+    assert not channel.input_value() and channel.is_disabled()
     frame.get_by_label("Discord link").fill("https://discord.com/channels/3/4")
     frame.get_by_label("Or paste a conversation").fill("codex://threads/target")
     frame.click("text=Preview")
