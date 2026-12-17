@@ -4,6 +4,8 @@ const bridge = (() => {
   let origin;
   const waiting = new Map();
   const version = "2026-01-26";
+  const globalView = "__GUILD_RELAY_VIEW__" === "global";
+  let launchComplete;
   const viewId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte => byte.toString(16).padStart(2, "0")).join("");
 
@@ -32,6 +34,7 @@ const bridge = (() => {
     const packet = event.data;
     if (packet?.jsonrpc !== "2.0") return;
     if (packet.method) {
+      if (packet.method === "ui/notifications/tool-result") launchComplete?.();
       if (origin !== undefined && packet.method === "ui/notifications/host-context-changed") theme(packet.params);
       if (origin !== undefined && packet.id !== undefined &&
           ["ping", "ui/resource-teardown"].includes(packet.method)) send({id: packet.id, result: {}});
@@ -51,15 +54,22 @@ const bridge = (() => {
   }, 5000).then(result => {
     if (result?.protocolVersion !== version) throw new Error("Unsupported host. Run guild-relay panel locally.");
     theme(result.hostContext);
+    // The host may initialize the document before it calls the global tool.
+    // A restored view can reuse an existing launch without replaying its result.
+    const launch = globalView && new Promise(resolve => {
+      const timer = setTimeout(resolve, 1500);
+      launchComplete = () => { clearTimeout(timer); resolve(); };
+    });
     send({method: "ui/notifications/initialized", params: {}});
     new ResizeObserver(() => send({method: "ui/notifications/size-changed", params: {
       height: Math.ceil(document.body.getBoundingClientRect().height)
     }})).observe(document.body);
+    return launch;
   });
 
   return {
     local: false,
-    global: "__GUILD_RELAY_VIEW__" === "global",
+    global: globalView,
     async send(input) {
       await ready;
       if (input.op === "help") {

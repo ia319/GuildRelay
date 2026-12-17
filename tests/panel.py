@@ -276,12 +276,17 @@ def sidebar(page):
       window.calls = [];
       window.addEventListener("message", event => {
         const {id,method,params} = event.data;
+        if (method === "ui/notifications/initialized") {
+          window.launch = () => event.source.postMessage({jsonrpc:"2.0",method:"ui/notifications/tool-result",
+            params:{structuredContent:{view:"embedded",status:"ok"}}},"*");
+        }
         if (!id) return;
         let result = {protocolVersion:params.protocolVersion};
         if (method === "tools/call") {
           const input = params.arguments;
           calls.push(params);
-          const row = {channel:"4",guild:"3",destination:"dest",source_name:"News",state:"stopped",
+          const row = {channel:"4",guild:"3",destination:"dest",source_name:window.nextTitle || "News",state:"stopped",
+            listener:"inactive",last_delivery:"2026-12-16T21:20:11.211Z",
             id:"saved",version:3,mode:"batch",interval_seconds:60,pending:1};
           const data = {status:"ok"};
           const paused = {...row, id:"second", source_name:"Posts", destination:"other", state:"paused"};
@@ -297,11 +302,33 @@ def sidebar(page):
     }""")
     frame = page.frames[1]
     frame.set_content(document("mcp-apps", "global"))
+    page.wait_for_function("typeof launch === 'function'")
+    assert not page.evaluate("calls")
+    page.evaluate("launch()")
     frame.wait_for_selector("text=#News")
     assert frame.locator("article").count() == 2
     assert "Request access" not in frame.inner_text("body")
     assert "End access" not in frame.inner_text("body")
     assert not frame.get_by_role("button", name="Read pending").count()
+    # A failed first paint must not cache data that never reached the page.
+    frame.evaluate("""() => {
+      const original = deliveryPanel;
+      deliveryPanel = row => {
+        deliveryPanel = original;
+        throw new Error("Interrupted render");
+      };
+    }""")
+    page.evaluate("window.nextTitle = 'Updates'")
+    frame.evaluate("refresh()")
+    assert frame.inner_text("#notice") == "Interrupted render"
+    assert "#News" in frame.inner_text("#list")
+    frame.evaluate("refresh()")
+    assert frame.locator("#notice").is_hidden()
+    assert "#Updates" in frame.inner_text("#list")
+    frame.evaluate("document.getElementById('list').replaceChildren()")
+    frame.evaluate("refresh()")
+    assert frame.locator("article").count() == 2
+    assert "Last delivery" in frame.inner_text("#list")
     for title in ("Start", "Resume", "Clear local data", "Remove subscription"):
         frame.get_by_role("button", name=title, exact=True).click()
         frame.locator("dialog").get_by_role("button", name=title, exact=True).wait_for()

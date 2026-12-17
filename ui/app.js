@@ -3,6 +3,7 @@ const el = id => document.getElementById(id);
 const sheet = el("sheet");
 let snapshot;
 let refreshing = false;
+let refreshError;
 let presentation = 0;
 const defaultHint = el("setupHint").textContent;
 
@@ -186,7 +187,7 @@ function deliveryConsent(mode) {
     : "Allow GuildRelay to wake this conversation and send Discord updates, including corrections during a turn. Verify that the destination is read-only, has networking disabled and uses restricted tools. Desktop tools cannot check these settings.";
 }
 
-function detail({ subscription: sub, pending, owned_here, pending_range, host, listener }) {
+function deliveryPanel({ subscription: sub, pending, owned_here, pending_range, host, listener }) {
   const panel = node("section", null, "surface stack");
   const delivery = sub.spec.config.delivery;
   const mode = delivery.mode === "batch" ? "Every " + delivery.interval_seconds + "s" : modes[delivery.mode];
@@ -270,8 +271,7 @@ function detail({ subscription: sub, pending, owned_here, pending_range, host, l
 
 function render(rows) {
   const list = el("list");
-  const controls = el("controls");
-  controls.replaceChildren();
+  const controls = document.createDocumentFragment();
   controls.append(button("New subscription", () => edit(), "primary"));
   if (bridge.global) {
     if (rows.some(row => row.subscription.state !== "stopped")) {
@@ -287,9 +287,9 @@ function render(rows) {
         })));
     }
   }
-  list.replaceChildren();
   if (!rows.length) {
-    list.append(node("p", "No subscriptions yet.", "surface empty"));
+    list.replaceChildren(node("p", "No subscriptions yet.", "surface empty"));
+    el("controls").replaceChildren(controls);
     return;
   }
   if (bridge.local && rows.some(row => row.subscription.state === "listening")) {
@@ -336,7 +336,9 @@ function render(rows) {
     article.append(actions);
     items.append(article);
   }
-  list.append(items, detail(current));
+  const panel = deliveryPanel(current);
+  list.replaceChildren(items, panel);
+  el("controls").replaceChildren(controls);
 }
 
 async function refresh() {
@@ -345,9 +347,9 @@ async function refresh() {
     return refresh();
   }
   refreshing = request("status");
+  let rendering = false;
   try {
     const data = await refreshing;
-    if (!snapshot && !sheet.open) notice("");
     if (bridge.global && data.subscriptions) {
       // The management list omits original settings and content. Load them
       // only when the user explicitly inspects a selected subscription.
@@ -400,18 +402,32 @@ async function refresh() {
       noTarget ? "No conversation selected" : locked ? "Access unavailable" : "Disconnected";
     el("lifetime").textContent = ready ? (bridge.local ? "Closing this window stops listeners started here."
       : "Listeners started here stop when the host session ends. Closing this view leaves the host running.") : "";
-    if (JSON.stringify(snapshot) !== JSON.stringify(data)) {
-      snapshot = data;
-      if (ready) render(data.subscriptions);
-      else {
+    // Commit the snapshot only after both columns render. Equal data must
+    // repair an interrupted render or a host-restored empty document.
+    if (JSON.stringify(snapshot) !== JSON.stringify(data) || (ready && !el("list").childElementCount)) {
+      if (ready) {
+        rendering = true;
+        render(data.subscriptions);
+      } else {
         selected = undefined;
         el("controls").replaceChildren();
         el("list").replaceChildren();
       }
+      snapshot = data;
+    }
+    if (refreshError && !sheet.open) {
+      if (el("notice").textContent === refreshError) notice("");
+      refreshError = undefined;
     }
   } catch (error) {
     el("connection").dataset.state = "offline";
     el("connection").textContent = "Unavailable";
+    if (rendering && bridge.global) {
+      // Report the failing script position without logging subscription data.
+      const position = error.stack?.match(/:(\d+:\d+)\)?$/m)?.[1];
+      console.warn("GuildRelay could not render subscriptions", position || "unknown position");
+    }
+    if (!sheet.open) refreshError = error.message;
     notice(error.message);
   } finally {
     refreshing = false;
