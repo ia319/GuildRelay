@@ -2,8 +2,18 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-const URI: &str = "ui://guild-relay/panel.html";
-pub(crate) const MANAGER: &str = "ui://guild-relay/manager.html";
+// Hosts cache HTML by resource URI and can mount it before resources/read
+// finishes. Keep both entrypoints paired with their packaged command schema.
+const URI: &str = concat!(
+    "ui://guild-relay/",
+    env!("CARGO_PKG_VERSION"),
+    "/panel.html"
+);
+pub(crate) const MANAGER: &str = concat!(
+    "ui://guild-relay/",
+    env!("CARGO_PKG_VERSION"),
+    "/manager.html"
+);
 const MIME: &str = "text/html;profile=mcp-app";
 
 pub(crate) fn tool() -> Value {

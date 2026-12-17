@@ -76,12 +76,19 @@ def check_installed_plugin(codex, base, env, source):
         assert sidebar(11, threads[1], args)["reason"] == "sidebar_not_open"
         assert sidebar(12, threads[0], {"view_id": "a" * 32, "op": "manage",
                                         "action": "authorize"})["status"] == "error"
+        relay = next(server for server in servers if server["name"] == "guild-relay")
+        for number, (tool, page) in enumerate([("guild_relay_panel", "panel"),
+                                               ("guild_relay_manager", "manager")], start=13):
+            uri = relay["tools"][tool]["_meta"]["ui"]["resourceUri"]
+            assert uri == f"ui://guild-relay/{VERSION}/{page}.html"
+            resource = request(number, "mcpServer/resource/read", {
+                "threadId": threads[0], "server": "guild-relay", "uri": uri,
+            })["contents"][0]
+            assert resource["uri"] == uri and f'version: "{VERSION}"' in resource["text"]
     assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
-    relay = next(server for server in servers if server["name"] == "guild-relay")
     assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()
     panel = relay["tools"]["guild_relay_panel"]
     assert panel["title"] == "GuildRelay"
-    assert panel["_meta"]["ui"]["resourceUri"] == "ui://guild-relay/panel.html"
     assert panel["_meta"]["openai/ui"]["entrypoints"] == [{"type": "thread"}]
     manager = relay["tools"]["guild_relay_manager"]
     assert manager["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}]

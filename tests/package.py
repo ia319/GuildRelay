@@ -133,7 +133,7 @@ def call_server(requests, environment):
 
 tools, panel, fallback = call_server([
     {"id": 2, "method": "tools/list"},
-    {"id": 3, "method": "resources/read", "params": {"uri": "ui://guild-relay/panel.html"}},
+    {"id": 3, "method": "resources/read", "params": {"uri": f"ui://guild-relay/{version}/panel.html"}},
     {"id": 4, "method": "tools/call", "params": {"name": "guild_relay_panel", "arguments": {}}},
 ], env)
 assert [tool["name"] for tool in tools["tools"]] == ["guild_relay", "guild_relay_panel", "guild_relay_manager"]
@@ -143,6 +143,7 @@ assert panel_tool["_meta"]["openai/ui"]["entrypoints"] == [{"type": "thread"}]
 manager = tools["tools"][2]
 assert manager["_meta"]["openai/ui"]["entrypoints"] == [{"type": "global"}]
 assert manager["_meta"]["ui"]["visibility"] == ["app"]
+assert manager["_meta"]["ui"]["resourceUri"] == f"ui://guild-relay/{version}/manager.html"
 manager_page, = call_server([{"id": 2, "method": "resources/read",
                               "params": {"uri": manager["_meta"]["ui"]["resourceUri"]}}], env)
 for view, page in [("global", manager_page), ("thread", panel)]:

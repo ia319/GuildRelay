@@ -230,16 +230,19 @@ fn reader_launchers_cannot_fall_back_to_an_inherited_thread() {
 
 #[test]
 fn embedded_discovery_never_exposes_credential_entry() {
+    let version = env!("CARGO_PKG_VERSION");
     let replies = send(
         "mcp",
         &[
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
             json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
-            json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ui://guild-relay/panel.html"}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":format!("ui://guild-relay/{version}/panel.html")}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"guild_relay_panel","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"ui://guild-relay/credentials.html"}}),
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"guild_relay","arguments":{"op":"open_local"}}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"ui://guild-relay/panel.html"}}),
+            json!({"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"ui://guild-relay/manager.html"}}),
         ],
     );
     let tool = &replies[1]["result"]["tools"][1];
@@ -259,6 +262,12 @@ fn embedded_discovery_never_exposes_credential_entry() {
         replies[2]["result"]["resources"][1]["uri"]
     );
     assert!(manager["inputSchema"].get("required").is_none());
+    assert_eq!(
+        manager["_meta"]["ui"]["resourceUri"],
+        format!("ui://guild-relay/{version}/manager.html")
+    );
+    assert_eq!(replies[7]["error"]["code"], -32002);
+    assert_eq!(replies[8]["error"]["code"], -32002);
     assert_eq!(
         tool["_meta"]["ui"]["resourceUri"],
         replies[2]["result"]["resources"][0]["uri"]
@@ -297,7 +306,7 @@ fn batches_are_scoped_to_the_negotiated_revision() {
     assert_eq!(replies[1][0]["result"]["tools"][0]["name"], "guild_relay");
     assert_eq!(
         replies[1][1]["result"]["resources"][0]["uri"],
-        "ui://guild-relay/panel.html"
+        format!("ui://guild-relay/{}/panel.html", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(replies[1][2]["error"]["code"], -32600);
     assert_eq!(replies[2]["error"]["code"], -32600);
