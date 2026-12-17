@@ -454,5 +454,9 @@ action(el("removeInvalid"), () => confirmChange("Remove invalid connection",
 for (const help of document.querySelectorAll("[data-help]")) {
   action(help, () => request("help", { page: help.dataset.help }));
 }
-refresh();
+// Codex can initialize the document before the global tool has opened.
+// The launch result triggers the first read, never a management command.
+if (bridge.global) {
+  bridge.launched.then(() => { if (!snapshot && !refreshing) refresh(); }, error => notice(error.message));
+} else refresh();
 setInterval(() => { if (!document.hidden && !refreshing) refresh(); }, 4000);
