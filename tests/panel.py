@@ -426,8 +426,16 @@ def sidebar(page):
     assert "all" not in batch
     page.evaluate("window.extra=10")
     frame.evaluate("refresh()")
-    frame.get_by_role("button", name="#Project-8").click()
     panel = frame.locator("#delivery")
+    if page.viewport_size["width"] >= 940:
+        panel.evaluate("element => element.scrollTop = element.scrollHeight")
+        assert panel.evaluate("element => element.scrollTop") > 0
+        page.evaluate("window.nextTitle = 'Release notes'")
+        frame.evaluate("refresh()")
+        assert "#Release notes" in panel.inner_text()
+        assert panel.evaluate("element => element.scrollTop") > 0
+    frame.get_by_role("button", name="#Project-8").click()
+    assert panel.evaluate("element => element.scrollTop") == 0
     assert panel.count() == 1 and "conversation-8" in panel.inner_text()
     assert "Every 108s" in panel.inner_text()
     assert panel.evaluate("""element => matchMedia('(max-width:720px)').matches

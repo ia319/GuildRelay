@@ -437,7 +437,8 @@ function render(rows) {
     items.append(article);
     if (compact.matches && row === current) items.append(panel);
   }
-  const panelTop = selected === current.subscription.id ? el("delivery")?.scrollTop : 0;
+  const displayed = previous?.querySelector(".chosen .choice")?.dataset.id;
+  const panelTop = displayed === current.subscription.id ? el("delivery")?.scrollTop : 0;
   selected = current.subscription.id;
   list.replaceChildren(items, ...(compact.matches ? [] : [panel]));
   el("controls").replaceChildren(controls);
