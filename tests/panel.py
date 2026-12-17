@@ -329,6 +329,15 @@ def sidebar(page):
     frame.evaluate("refresh()")
     assert frame.locator("article").count() == 2
     assert "Last delivery" in frame.inner_text("#list")
+    for index, destination in [(0, "dest"), (1, "other"), (0, "dest")]:
+        frame.locator("article").nth(index).get_by_role("button", name="Details").click()
+        dialog = frame.get_by_role("dialog", name="Subscription details")
+        assert dialog.is_visible()
+        assert dialog.get_by_text(destination, exact=True).is_visible()
+        assert ("Stop monitoring before editing" in dialog.inner_text()) == (index == 1)
+        fits(frame)
+        frame.click("#close")
+    assert frame.locator("article").first.get_by_role("button", name="#Updates", pressed=True).count() == 1
     for title in ("Start", "Resume", "Clear local data", "Remove subscription"):
         frame.get_by_role("button", name=title, exact=True).click()
         frame.locator("dialog").get_by_role("button", name=title, exact=True).wait_for()

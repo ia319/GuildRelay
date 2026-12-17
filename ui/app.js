@@ -187,6 +187,30 @@ function deliveryConsent(mode) {
     : "Allow GuildRelay to wake this conversation and send Discord updates, including corrections during a turn. Verify that the destination is read-only, has networking disabled and uses restricted tools. Desktop tools cannot check these settings.";
 }
 
+function subscriptionDetails({subscription: sub, pending, listener}) {
+  const {spec} = sub;
+  const delivery = spec.config.delivery;
+  const header = node("div", null, "detail-header");
+  header.append(node("h3", "#" + (sub.source_name || spec.channel)),
+    node("strong", sub.collection ? "Collecting only" : sub.state, sub.state));
+  const fields = node("dl", null, "detail-fields");
+  for (const [label, value] of [
+    ["Server ID", spec.guild], ["Channel ID", spec.channel], ["Message ID", spec.selection?.message],
+    ["Destination", spec.conversation],
+    ["Delivery", sub.collection ? "Suspended" : delivery.mode === "batch"
+      ? "Batch · every " + delivery.interval_seconds + "s" : modes[delivery.mode]],
+    ["Pending", pending], ["Listener", listener?.replaceAll("_", " ")],
+    ["Last delivery", sub.last_delivery ? new Date(sub.last_delivery).toLocaleString() : "None"],
+    ["Subscription ID", sub.id]
+  ]) {
+    if (value != null) fields.append(node("dt", label), node("dd", value));
+  }
+  show("Subscription details", header, fields);
+  if (sub.state === "paused" || sub.state === "listening") {
+    el("body").append(node("p", "Stop monitoring before editing this subscription."));
+  }
+}
+
 function deliveryPanel({ subscription: sub, pending, owned_here, pending_range, host, listener }) {
   const panel = node("section", null, "surface stack");
   const delivery = sub.spec.config.delivery;
@@ -313,6 +337,7 @@ function render(rows) {
       render(rows);
       if (matchMedia("(max-width: 720px)").matches) el("list").lastChild.scrollIntoView();
     }, "link source");
+    label.setAttribute("aria-pressed", String(row === current));
     top.append(label, node("strong", sub.collection ? "Collecting only" : sub.state, sub.state));
     article.append(top, node("small", "Server " + spec.guild + (spec.selection?.message ? " · Message " + spec.selection.message : "")),
       node("div", "→ " + spec.conversation, "target"));
@@ -330,8 +355,8 @@ function render(rows) {
       }, active ? "" : "primary"));
     }
     if (sub.state !== "stopped") actions.append(button("Stop", () => change("stop", sub), "danger"));
-    const more = button("Details", () => label.click(), "link");
-    more.setAttribute("aria-pressed", String(row === current));
+    const more = button("Details", () => subscriptionDetails(row), "link");
+    more.setAttribute("aria-haspopup", "dialog");
     actions.append(more);
     article.append(actions);
     items.append(article);

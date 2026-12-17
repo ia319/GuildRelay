@@ -110,6 +110,11 @@ dialog {
   box-shadow: 0 20px 70px #0002;
 }
 dialog::backdrop { background: #0005 }
+.detail-header { display: flex; justify-content: space-between; gap: 12px; align-items: center; background: var(--soft); padding: 16px; border-radius: 12px }
+.detail-header strong { flex: none }
+.detail-fields { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; margin: 4px 0 }
+.detail-fields dt { color: var(--muted) }
+.detail-fields dd { margin: 0; user-select: text }
 #close { font-size: 21px; line-height: 1; width: 32px; height: 32px; border: none; padding: 0 }
 #body .actions { justify-content: flex-end }
 #error { margin-top: 16px }
@@ -131,6 +136,9 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   #list:has(article) { grid-template-columns: minmax(0, 1fr); gap: 16px }
 }
 @media (max-width: 460px) {
+  .detail-fields { grid-template-columns: 1fr; gap: 3px }
+  .detail-fields dt { font-size: 12px }
+  .detail-fields dd { margin-bottom: 8px }
   header { padding-block: 17px }
   .brand { font-size: 17px; gap: 6px }
   .brand svg { width: 23px; height: 23px }
