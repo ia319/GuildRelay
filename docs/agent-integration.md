@@ -17,11 +17,11 @@ Commands below assume `guild-relay` is on `PATH`. Otherwise use the executable i
 |---|---|
 | `CODEX_THREAD_ID` | Destination for `stdio` and `bind`. MCP calls ignore this variable. Link previews and `bind` default to batch delivery for Codex. |
 | `GUILD_RELAY_READER` | Alias only, such as `news`. Grant `reader:news` locally with `delivery.mode = "on_demand"`. This variable takes precedence even when invalid. A reader never falls back to Codex. |
-| `GUILD_RELAY_BOT_ID` | Optional decimal bot ID. Without it, the original saved connection is the default. Pin a separate process to each additional bot. |
-| `GUILD_RELAY_DISCOVERY` | Set to `1` only for a process allowed to see shared Discord source names and IDs. Every other value or an unset variable disables agent discovery. Restart the process to apply a change. |
+| `GUILD_RELAY_BOT_ID` | Set a decimal bot ID to pin the process. Otherwise the original saved connection is the default and each caller can [choose a saved bot](#manage-across-conversations). |
+| `GUILD_RELAY_DISCOVERY` | By default the sidebar can browse sources on request and agents need [temporary management access](#manage-across-conversations). Set to `0` to disable discovery for both or `1` to let agents browse without a grant. Restart the process after a change. |
 | `GUILD_RELAY_HEADLESS` | Set it to `1` to suppress local window requests. Unset the variable to restore normal detection. The check uses presence, so `0` also suppresses windows. |
 
-A trusted host must supply the identity. Metadata scopes each request but provides no proof of identity against a process running under the same user account. Keep local database and credential access restricted. A destination has a limit of 200 UTF-8 bytes. Empty addresses, surrounding whitespace, control characters and prefixes other than `reader:` are invalid. Tool arguments cannot select a different caller or switch saved profiles.
+Trust the launcher and restrict local database and credential access. Request metadata identifies a conversation within the host. Another process running as the same OS user could supply its own metadata. For Codex targets use `current`, a thread link or a bare ID of up to 200 ASCII letters, digits, hyphens and underscores. A named reader uses its own `reader:` address.
 
 ### Bind a channel in the terminal
 
@@ -31,7 +31,7 @@ A trusted host must supply the identity. Metadata scopes each request but provid
 
 ## Find a Discord source
 
-Use a saved connection and a valid [launcher identity](#run-an-agent-session). Enable discovery only for a trusted session. The permission covers accessible names and IDs beyond the conversation's existing subscriptions. A query grants no message access and starts no listener.
+Use a saved connection and a valid [launcher identity](#run-an-agent-session). Check the [launcher setting](#run-an-agent-session) before requesting access. The permission covers accessible names and IDs beyond the conversation's existing subscriptions. A query grants no message access and starts no listener.
 
 In a host with the packaged skill, try `$discord list the active public threads in the Help channel on Workshop`. Supply the server and channel names you use. The skill directs the agent to skip known levels and ask about ambiguous names.
 
@@ -49,7 +49,33 @@ Send only the requests needed for the user's selection. Pass each object to `gui
 
 The result array uses the operation name. Each page contains up to `limit` entries in ascending numeric ID order. The default is 25 and the valid range is 1 through 100. If `next_after` is non-null, pass it as `after` with the same operation and scope to request another page. Each call checks Discord again, so results can change between pages.
 
-`partial=true` warns of incomplete coverage even on the last page. A [server list](discord.md#connect-a-bot) at the upstream limit or an unreadable thread entry can cause this flag. Use an exact link for an unlisted source. When `reason` is `discovery_disabled`, use a link or the [local picker](panel.md#create-and-edit). Tool arguments cannot enable discovery.
+`partial=true` warns of incomplete coverage even on the last page. A [server list](discord.md#connect-a-bot) at the upstream limit or an unreadable thread entry can cause this flag. Use an exact link for an unlisted source. For `discovery_disabled`, use an exact link or review the launcher's discovery setting.
+
+## Manage across conversations
+
+For direct control, open the [sidebar](panel.md). For agent requests, use `op=manage` in a form-capable MCP session. The scope is the selected bot and subscriber. Choose an `action`.
+
+| Action | Result |
+|---|---|
+| `profiles` | Request the names and IDs of saved bots allowed by the launcher. |
+| `select_bot` | Pass `bot_id` to switch this caller to a saved bot. Stop listeners belonging to a previous explicit selection first. Switching ends the caller's temporary access and leaves the shared default running. |
+| `list` | Get subscription IDs, versions, sources, destinations, timing, pending counts and delivery state across conversations. |
+| `targets` | Find recent conversation IDs and titles. An optional `search` matches part of the title, ignoring case. Codex checks up to 50 recent local conversations. Use a link for older targets. |
+| `control` | Start, resume, pause, stop or set the batch interval for a selection. |
+| `authorize` | For 15 minutes, allow queries, permitted discovery, pause, stop and interval changes. Starting or resuming still requires confirmation. |
+| `revoke` | End temporary access for this conversation. Active listeners keep running. |
+
+For `control`, set `operation` to `start`, `resume`, `pause`, `stop` or `interval`. Supply `interval_seconds` only for the last option. Pass `items` with each selected `id` and `version` from `list`, or set `all=true` for the selected bot. The request fixes the selection before approval. Check each result for conflicts. A partial success leaves the successful changes in place.
+
+For one subscription, use `id` and `version` from the summary. Each action below requires a separate confirmation.
+
+- Use `diagnose` to check Discord access, pending times, the listener and the target without sending a test message. A listener can be connecting, waiting for a shared Gateway or running in another process. `last_intake` describes the last routing decision seen by this process. A missing value gives no information about other processes. Check `last_delivery` for the most recent confirmed delivery.
+- Use `details` to disclose the settings, including the task and filters. To replace them, stop the subscription and use `edit` with the complete `spec` and an `item` object containing `id` and `version`. Review the [effect on pending messages](panel.md#create-and-edit).
+- Use `recover` to verify frozen work against Discord. The subscription stays stopped.
+- For an uncertain receipt, inspect the destination first. Use `confirm` only for an accepted delivery. Use `retry` to keep the revisions pending for a later restart, which can cause duplicates.
+- Use `clear` to discard the inbox and read receipt. Use `remove` to discard both and the subscription. A parent subscription can resume covering a removed thread or message.
+
+Requests default to one confirmation per operation. A temporary grant expires with the MCP session or its time limit. It never grants access to another conversation's inbox, history or attachments. An explicit destination link needs no directory lookup.
 
 ## Control an approved subscription
 
@@ -64,7 +90,7 @@ Each row reports `host`, `owned_here`, `pending`, `pending_range` and `capacity_
 
 Start [desktop delivery](delivery.md#destination-requirements) from a compatible desktop session. Only the foreground owner dispatches messages. It keeps the starting caller in memory until the listener stops. A local window launched by MCP inherits the opening conversation as its source.
 
-A repeated `read` returns the same revisions across new arrivals while the page remains valid. Edits, withdrawals and local data removal can invalidate a page. A stale version or receipt can return `status=error`. Refresh status and read again before deciding what still needs processing. An old acknowledgment cannot clear a newer page. Resolve uncertain submissions [locally](panel.md#manage-monitoring).
+A repeated `read` returns the same revisions across new arrivals while the page remains valid. Edits, withdrawals and local data removal can invalidate a page. A stale version or receipt can return `status=error`. Refresh status and read again before deciding what still needs processing. An old acknowledgment cannot clear a newer page. [Reconcile uncertain submissions](#manage-across-conversations) before restarting.
 
 Use `guild-relay schema subscription` for the `spec` input and `guild-relay schema observation` for the normalized [Discord observation](message-processing.md#observation-format). The package includes both under `plugins/guild-relay/schemas/`. See [delivery payloads](delivery.md#payloads) for the output format. Runtime checks also enforce permissions, field combinations and numeric ID bounds.
 
@@ -101,13 +127,19 @@ For older pages, keep `cutoff` as the next `until` and use the returned `before`
 
 ## Open the panel
 
-GuildRelay advertises the `guild_relay_panel` tool and its `ui://guild-relay/panel.html` resource during discovery. The [Codex entrypoints](https://developers.openai.com/plugins/build/extensions#sidebar-apps) are `global` for the sidebar and `thread` for a conversation panel. Both accept `{}`. The host decides which entries to display.
+The Codex [global entrypoint](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#global-entrypoint) launches the app-only `guild_relay_manager` tool with `{}` on a dedicated thread. Select a destination explicitly. The sidebar shows subscription summaries and loads settings on demand. It cannot read inboxes or grant agent access.
 
-Call `guild_relay_panel` only at the user's request. When the host advertises `text/html;profile=mcp-app`, the tool selects the embedded view. Its commands use the host's scoped tool calls. Otherwise the tool requests a local window. **Open locally** requests that window explicitly. A suppressed or failed launch returns `headless_host` or `desktop_unavailable`.
+The `thread` entrypoint uses `guild_relay_panel`. Its commands retain the conversation's permissions even while the sidebar is open. For either view, read `_meta.ui.resourceUri` from the tool descriptor. Each package version has distinct [resource cache keys](https://developers.openai.com/plugins/build/chatgpt-ui).
 
-The embedded bridge answers health checks after initialization. The stdio service accepts request batches when the host negotiates the [March 2025 MCP revision](https://modelcontextprotocol.io/specification/2025-03-26/basic#batching). Other supported revisions use individual messages.
+Call `guild_relay_panel` only at the user's request. When the host advertises `text/html;profile=mcp-app`, the tool selects the embedded view. Its commands use the host's scoped tool calls. Otherwise the tool requests a local window. **Connect bot locally** requests that window explicitly. A suppressed or failed launch returns `headless_host` or `desktop_unavailable`.
 
-For independent management, run `guild-relay panel`. User approval in a Codex conversation does not require this window. Credentials and destructive local controls stay outside the embedded resource.
+The embedded bridge answers health checks after initialization. The sidebar requests status on the launch notification and refreshes while visible. Refreshing never replays a change. The sidebar summary includes the delivery ID for an uncertain submission and the pending time range for frozen work when available. It omits the receipt's revision list and all message bodies.
+
+For a sidebar edit, `preview` takes the saved `item` with its ID and version alongside `spec`. GuildRelay rejects stale versions and route changes before showing the review. Saving rechecks the binding and Discord permissions.
+
+The stdio service accepts request batches when the host negotiates the [March 2025 MCP revision](https://modelcontextprotocol.io/specification/2025-03-26/basic#batching). Other supported revisions use individual messages.
+
+For independent management, run `guild-relay panel`. User approval in a Codex conversation does not require this window. Enter credentials only in the dedicated local window or hidden terminal prompt.
 
 ## Request approval in Codex
 
@@ -117,19 +149,23 @@ For an offline preview, send one request like this to `guild-relay stdio` with a
 {"op":"preview","link":"https://discord.com/channels/1/2/3"}
 ```
 
-The server fills in the trusted destination and returns `status=preview` with `access_checked=false`. A channel link selects that channel. A message link selects the exact message. For custom settings, replace `link` with a `spec` containing `guild`, `channel`, `conversation` and `config`. Use `"current"` for the conversation. The optional `task` is limited to 4,096 UTF-8 bytes. Use `selection` for [message and thread scope](discord.md#scope).
+A channel link selects that channel. A message link selects one message. With `link`, supply an optional `destination` and `mode`. The destination defaults to the calling conversation. Use a local conversation ID or a `codex://threads/<id>` link for a different destination. A named reader can only select itself.
 
-1. In a Codex MCP session, send `apply` with the previewed `link` or `spec`. Set `start` to `true` only when the user asked to start monitoring. The default is to save stopped.
+For filters or a task, supply a complete `spec` instead of the link fields. Set `spec.conversation` to `"current"` or the chosen destination. The task limit is 4,096 UTF-8 bytes. See [message and thread scope](discord.md#scope). An offline preview returns the normalized `spec` and `access_checked=false`. It cannot establish Discord access or destination availability.
+
+1. In a Codex MCP session, send `apply` with the previewed `spec`. Set `start` to `true` only when the user asked to start monitoring. The default is to save stopped.
 2. Codex may ask for permission to run the tool first. In the [subscription confirmation](https://learn.chatgpt.com/docs/app-server#mcp-server-elicitation-requests), review the bot, requester, destination, access, task and start action. Only an accepted form with `allow=true` can authorize the pending request. Never provide a credential in an approval form.
 3. Wait for the result of the original call. On `approved`, check `state`. If `start_failed` appears, the subscription was saved but monitoring did not start. Check access before trying again. A cancellation or timeout leaves the subscription unchanged.
 
-To change a stopped subscription without losing its inbox, supply its exact Discord link, `mode` and `start`. Resolve pending or uncertain work first.
+An identical stopped subscription can be reused. A different configuration on the same route returns a conflict. A cross-conversation approval grants no read access. The process that starts monitoring owns the listener until stopped or disconnected.
+
+To change a stopped subscription without losing its inbox, supply its exact Discord link, `mode` and `start`. Compatible pending items follow the new schedule. Resolve uncertain receipts first and verify any frozen backlog before restarting.
 
 ```json
 {"op":"request_delivery","link":"https://discord.com/channels/1/2","mode":"immediate","start":true}
 ```
 
-The destination defaults to the calling conversation. For an existing binding, include `destination` only if the user explicitly selected another conversation. The requester gets no subscription ID, version or message access for that conversation. Approval applies to this operation only. The initiating process owns the listener until stopped or disconnected.
+To change a delivery mode in another conversation, include its explicit `destination`. The approval result omits the remote subscription ID and version.
 
 A session accepts one pending request for up to five minutes. It checks the account, bot and subscription version again before saving. MCP clients can declare an empty `elicitation` capability or explicitly enable `form`. Missing or URL-only support returns `host_approval_unavailable`. Use a form-capable host or manage subscriptions manually. Raw `stdio` has no approval channel.
 

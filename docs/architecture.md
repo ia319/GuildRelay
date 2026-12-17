@@ -6,13 +6,14 @@ The [CLI](../src/main.rs) exposes connection setup, local binding, the desktop p
 
 ## Ownership
 
-| Module | Responsibility | Main types |
+| Module | Responsibility | Key definitions |
 |---|---|---|
-| [control](../src/control.rs) | Resolve the caller's scope, validate requests and dispatch CLI and MCP operations. | `Caller`, `Request`, `McpSession` |
+| [control](../src/control.rs) | Check caller scope and subscription proposals, request MCP confirmations and dispatch commands. | `Caller`, `Request`, `SubscriptionRef`, `McpSession` |
 | [panel](../src/panel.rs) | Describe the MCP panel resource and choose the embedded view or local window when opened. | `Panel` |
-| [approval](../src/control/approval.rs) | Bind each decision to its caller, account, target and subscription version. Consume consent once. | `Approval` |
+| [approval](../src/control/approval.rs) | Bind commands to the caller, account, target and subscription version. Hold agent requests that need confirmation until the host answers or the request expires. | `Prepared`, `Approval` |
+| [management](../src/control/management.rs) | Scope temporary access to each requester and return summaries without inbox content. Process reviewed subscription versions independently and report each outcome. | `Access`, `Command`, `apply_controls` |
 | [hosts](../src/hosts.rs) | Validate destinations, select delivery adapters and expose available conversations. Readers have no automatic adapter. | `Host`, `Adapter`, `Conversation`, `Session` |
-| [codex](../src/codex.rs) | Register sidebar and conversation entrypoints, resolve the calling thread, check turn ownership and correlate delegation items using the [desktop bridge](../src/codex/bridge.rs). | `Codex` |
+| [codex](../src/codex.rs) | Register entrypoints, identify sidebar launches and calling threads, and confirm delivery through the [desktop bridge](../src/codex/bridge.rs). | `Codex`, `Sidebar` |
 | [access](../src/access.rs) | Access system credentials, authorize the subscriber and check Discord permissions. | `Account`, `Accessible` |
 | [discovery](../src/discovery.rs) | Validate agent directory queries, page visible sources by numeric ID and return only selection metadata. | `Query` |
 | [profiles](../src/profiles.rs) | Manage the default bot and ID-scoped saved connections. The local panel can switch profiles. | `Account`, `Profile` |
@@ -31,7 +32,9 @@ The inbox combines message state and configuration. Storage calls the inbox for 
 
 [Agent discovery](agent-integration.md#find-a-discord-source) uses the selected account directly. A directory-only request opens no catalog or Gateway. A channel query skips threads. A thread query checks visible parents before fetching the server's active threads, then filters the response locally. Pagination bounds the agent response. Discord can return all channels or active threads in the selected server for each call. The query releases its working data without populating the listener caches.
 
-The [shared page](../ui/index.html) sends commands through the [MCP Apps bridge](../ui/bridges/mcp-apps.js) or the [local bridge](../ui/bridges/webview.js). Both views embed the [GuildRelay icon](../assets/guild-relay.svg) directly in the page. Only the local window loads the [subscription editor](../ui/editor.js). Token entry uses a separate [credential document](../ui/credentials.html) and IPC handler. Display support and automatic delivery are independent capabilities.
+The [subscription editor](../ui/editor.js) uses the same [filter controls](../ui/conditions.js) for subscription filters and individual delivery rules. The [review view](../ui/review.js) summarizes validated settings and renders message data as text. The [shared page](../ui/index.html) sends commands through the [MCP Apps bridge](../ui/bridges/mcp-apps.js) or the [local bridge](../ui/bridges/webview.js). Embedded resource URIs include the package version so the host loads the matching page and command schema. Token entry uses a separate [credential document](../ui/credentials.html) and IPC handler.
+
+GuildRelay trusts Codex to enforce app-only tool visibility. The adapter checks the MCP client, records global launches by host thread and rejects calls carrying model turn metadata. A page ID separates bot selections within that thread. The sidebar confirms changes in the page. Agent calls use separate grants even on the same thread. Both paths execute the same version-checked commands.
 
 ## Processing one observation
 
@@ -46,8 +49,8 @@ The [shared page](../ui/index.html) sends commands through the [MCP Apps bridge]
 
 - **Identity.** The same source message can be pending for one recipient and confirmed for another. Sharing an entry would mix those histories. A title or a message body cannot identify a recipient.
 - **Ordering.** A source position records observation order. A revision records a change to message state. A receipt records what a recipient confirmed. A metadata-only observation can advance the first without changing the other two.
-- **Authority.** The user approves sharing through a host confirmation, the standalone panel or the interactive CLI. The runtime checks bot and user permissions. A binding identifies the destination independently of message content.
+- **Authority.** The user approves sharing through a host confirmation, the sidebar, the standalone panel or the interactive CLI. The runtime checks bot and user permissions. A binding identifies the destination independently of message content.
 - **Execution.** The inbox decides what action is eligible. The foreground runtime owns network calls, timing, and receipt handling.
-- **Failure.** One ingestion transaction rolls back as a unit. Saving a binding and ingesting its initial snapshot are separate writes. A host submission and its [individual acknowledgments](storage.md#read-and-write-operations) can also succeed independently. After an error, inspect the saved binding and receipt before retrying. Reading pending work does not reserve it for a particular worker.
+- **Failure.** One ingestion transaction rolls back as a unit. Saving a binding and ingesting its initial snapshot are separate writes. A host submission can succeed before its [receipt transaction](storage.md#read-and-write-operations) commits. After an error, inspect the saved binding and receipt before retrying. Reading pending work does not reserve it for a particular worker.
 
 See the [configuration reference](configuration.md) for the settings that influence a decision and the [storage tests](../tests/storage.rs) for isolation and restart cases.

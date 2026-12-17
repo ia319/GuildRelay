@@ -41,7 +41,7 @@ Ingestion and acknowledgment reject blank host, conversation, or subscription na
 
 For fan-out, pass one tuple per recipient. For a bulk deletion, expand each affected ID into a separate delete observation and include the related work in the same call. An edit without a stored entry returns `Ignore` without creating a row. A metadata-only update can persist a new source position without adding pending work.
 
-The runtime groups bulk deletions by target and commits each subscription separately. `Catalog::acknowledge` processes each revision in a separate store transaction, then removes the matching read page. A failure partway through can leave some revisions acknowledged. Keep external delivery outside the transaction. Coordinate senders because reading pending work does not claim it.
+The runtime groups bulk deletions by target and commits each subscription separately. `Catalog::acknowledge` commits all revisions in a receipt and removes the matching read page in one transaction. When a user confirms an uncertain delivery, the same transaction checks the subscription version, clears the in-flight receipt and leaves the subscription stopped. Keep external delivery outside the transaction. Coordinate senders because reading pending work does not claim it.
 
 ## Acknowledgments
 

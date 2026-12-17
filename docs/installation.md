@@ -63,7 +63,7 @@ See the [Codex marketplace guide](https://developers.openai.com/plugins/build/pl
 
 1. Choose **Set up GuildRelay** when the host offers setup after installation. If the host has no setup entry, ask GuildRelay to help connect a Discord bot in a local conversation.
 2. Check the bot name and ID. If no bot is connected, ask GuildRelay to open the local panel and [connect a bot](panel.md#connect-and-select-a-bot). Select **Save in the system credential store** for agent access. Return to the conversation after Discord authorization and ask GuildRelay to check the connection again.
-3. For a first subscription, open the conversation that should receive updates. Setup can open in a different conversation. Provide a channel, public thread or message link and ask for a preview.
+3. Provide a Discord channel, public thread or message link. Specify the receiving conversation if it differs from the one you are using. Ask for a preview.
 4. Review the source, destination, delivery mode and permissions. Ask GuildRelay to [request approval in Codex](agent-integration.md#request-approval-in-codex). If you asked to start immediately, the confirmation includes that action.
 
 You can finish after the connection check. Setup alone starts no listener. A saved connection can be reused without entering the token again.

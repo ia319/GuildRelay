@@ -29,7 +29,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/subscriptions-dark.png">
-    <img src="docs/assets/subscriptions-light.png" width="900" alt="GuildRelay desktop panel with eight updates pending for Release review and a paused subscription for Product research">
+    <img src="docs/assets/subscriptions-light.png" width="900" alt="Four subscriptions in GuildRelay with the releases channel selected and eight updates pending for release-review">
   </picture>
   <br>
   <em>Example subscriptions in the desktop panel, shown with synthetic data.</em>
@@ -49,18 +49,18 @@
 1. [Choose the package for your system and CPU](docs/installation.md#choose-a-package). Download the ZIP and matching checksum from [GitHub Releases](https://github.com/ia319/GuildRelay/releases), then [verify and install the archive](docs/installation.md#install-guildrelay).
 2. [Connect a Discord bot](docs/discord.md#connect-a-bot) and authorize your account. Enter the token only in the local credential window or the terminal's hidden prompt.
 3. For automatic delivery, run GuildRelay from a compatible Codex desktop session. Before approval, [check the destination](docs/delivery.md#destination-requirements) for read-only access, disabled networking and restricted tools.
-4. In the [desktop panel](docs/panel.md#create-and-edit), choose **New subscription**. Select a source and destination, set your filters and choose **Preview**.
-5. Check the source, destination and filters. Choose **Save stopped** to save without listening or **Save and start** to begin monitoring. Once listening, [verify delivery](docs/installation.md#verify-the-installation) with a non-sensitive message that matches your filters.
+4. Use the [Codex plugin](#use-the-codex-plugin) or [desktop panel](docs/panel.md#create-and-edit) to choose a Discord source and a destination. Review the settings and approve monitoring when ready.
+5. [Verify delivery](docs/installation.md#verify-the-installation) with a non-sensitive message that matches your filters.
 
 ### Use the Codex plugin
 
 To manage subscriptions from a conversation, [install the local plugin](docs/installation.md#install-the-codex-plugin) and start a new local session. Run [setup](docs/installation.md#set-up-guildrelay-in-codex) to check the saved bot or connect one locally.
 
-In the conversation that should receive updates, paste a Discord channel link alongside a request like this one.
+Paste a Discord channel link in any local conversation. For a different destination, include its Codex conversation link.
 
 > `$discord` Follow this channel in the current conversation. Group announcements into batches and flag breaking changes that affect this project.
 
-To find sources by name, [enable source discovery](docs/agent-integration.md#find-a-discord-source) for a trusted session. With a saved bot and a host that supports confirmation forms, [approve delivery in Codex](docs/agent-integration.md#request-approval-in-codex) without opening a separate GuildRelay window.
+With a saved bot, open **GuildRelay** in the [Codex sidebar](docs/panel.md) to manage its subscriptions across conversations. In chat, ask Codex to [create a subscription](docs/agent-integration.md#request-approval-in-codex) or [manage existing subscriptions](docs/agent-integration.md#manage-across-conversations) and confirm the request. Message reads stay scoped to the receiving conversation.
 
 ## How it works
 

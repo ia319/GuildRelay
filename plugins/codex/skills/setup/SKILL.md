@@ -11,7 +11,7 @@ Continue the user's request in the conversation where setup opened. A saved bot 
 
 Call `guild_relay` with `{"op":"status"}`. Read `result.structuredContent`. If the tool is unavailable, ask the user to check that GuildRelay is enabled and start a new local session.
 
-- For `status=ok`, check `bot` and `bot_id`. Reuse the intended connection. If the bot differs, ask the user to restart the launcher with the correct `GUILD_RELAY_BOT_ID` and recheck `status`.
+- For `status=ok`, check `bot` and `bot_id`. Reuse the intended connection. If the bot differs, request `manage` with `action=profiles` and confirm the intended bot. Use `action=select_bot` with its `bot_id` and recheck `status`. A pinned launcher restricts selection to `GUILD_RELAY_BOT_ID`.
 - For `reason=bot_not_connected`, guide the user through the local connection below.
 - For other failures, use the recovery table. Stop until the user resolves the issue.
 
@@ -26,7 +26,7 @@ Call `guild_relay` with `{"op":"status"}`. Read `result.structuredContent`. If t
 
 Report the saved bot and subscription count for this conversation. `connection=configured` indicates a saved connection. Check `subscription.state` before reporting that a listener is running.
 
-For connection alone, stop here. Setup can open in a new conversation. For a new subscription, continue in the intended destination. Follow the [Discord skill](../discord/SKILL.md) to preview settings and request confirmation in Codex. Include a start request only when the user asked to monitor.
+For connection alone, stop here. For a new subscription, confirm the intended destination in this conversation. Follow the [Discord skill](../discord/SKILL.md) to preview settings and request confirmation in Codex. Include a start request only when the user asked to monitor.
 
 ## Recover a connection
 
