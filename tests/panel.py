@@ -41,6 +41,9 @@ def local(page):
           profiles:{profiles:[{name:'Demo',id:'7'},{name:'Second bot',id:'8'}]},
           select_bot:{status:'ok',bot_id:input.bot_id},
           status:response, guilds:{guilds:[['1','Workshop']]},
+          stop_all:{status:"partial",failed:1,results:[
+            {status:"error",id:"a",reason:"version conflict"},{status:"ok",id:"b",state:"stopped"}
+          ]},
           channels:{channels:[{id:'2',name:'news'}],threads:[{parent_id:'2',id:'3',name:'Updates'}]},
           targets:{targets:[{id:'thread',name:'Research'}]},
           source:{guild:'1',channel:'2',message:'6'},
@@ -234,6 +237,25 @@ def local(page):
     }""")
     page.wait_for_selector("text=Verify retained messages")
     assert not page.get_by_role("button", name="Start", exact=True).count()
+    fits(page)
+    page.evaluate("""() => {
+      const row = response.subscriptions[0];
+      const sub = {...row.subscription,source_name:"release",state:"listening",reason:null};
+      response = {...response,subscriptions:[
+        {...row,subscription:sub},
+        {...row,subscription:{...sub,id:"b",version:2,state:"paused"}},
+        {...row,subscription:{...sub,id:"c",state:"stopped"}}
+      ]};
+      return refresh();
+    }""")
+    page.get_by_role("button", name="Stop all").click()
+    assert not page.evaluate("calls.some(v=>v.op==='stop_all')")
+    page.get_by_role("dialog").get_by_role("button", name="Stop all").click()
+    assert page.evaluate("calls.find(v=>v.op==='stop_all').items") == [
+        {"id":"a","version":8}, {"id":"b","version":2}]
+    page.wait_for_selector("#notice")
+    assert "1 of 2 failed. #release" in page.inner_text("#notice")
+    assert "version conflict" in page.inner_text("#notice")
     fits(page)
 
 

@@ -66,7 +66,12 @@ async function request(op, fields = {}) {
   if (response.status === "error" || response.status === "partial" || (op !== "status" && response.status === "needs_user_action")) {
     if (response.results) {
       const errors = response.results.filter(item => item.status === "error");
-      throw new Error(errors.length + " of " + response.results.length + " failed. " + errors[0].reason);
+      if (errors.length) {
+        const first = errors[0];
+        const sub = snapshot?.subscriptions?.find(row => row.subscription.id === first.id)?.subscription;
+        const source = sub ? "#" + (sub.source_name || sub.spec.channel) + " → " + sub.spec.conversation : first.id;
+        throw new Error(errors.length + " of " + response.results.length + " failed. " + source + " · " + first.reason);
+      }
     }
     throw new Error(response.next_action || response.reason || "Request failed. Refresh and try again.");
   }
@@ -381,7 +386,7 @@ function render(rows) {
         try {
           const items = running.map(row => reference(row.subscription));
           if (bridge.global) await request("manage", {action:"control", operation:"stop", items});
-          else for (const item of items) await request("stop", item);
+          else await request("stop_all", {items});
         } finally {
           sheet.close();
           await refresh();

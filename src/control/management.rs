@@ -1,6 +1,6 @@
 //! Management is a projection over one subscriber's bot. Content operations
 //! always go through the caller's original conversation scope.
-use super::Caller;
+use super::{Caller, SubscriptionRef};
 use crate::{
     hosts,
     message::Id,
@@ -46,14 +46,7 @@ pub(super) enum Operation {
     Interval,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Item {
-    id: String,
-    version: i64,
-}
-
-impl Item {
+impl SubscriptionRef {
     // A declined form must not reveal the existence, version or receipt of a
     // guessed subscription through a different pre-approval error.
     fn reference(&self) -> Result<String> {
@@ -77,7 +70,7 @@ impl Item {
     fn apply(
         &self,
         rt: &mut Runtime,
-        caller: &str,
+        caller: Option<&str>,
         op: Operation,
         seconds: Option<NonZeroU32>,
     ) -> Result<Value> {
@@ -100,7 +93,7 @@ impl Item {
             _ => return Err(Error::Conflict),
         };
         if let Some(change) = change {
-            sub = rt.control_with_origin(&sub.id, sub.version, change, Some(caller))?;
+            sub = rt.control_with_origin(&sub.id, sub.version, change, caller)?;
         }
         Ok(json!({"id":sub.id,"version":sub.version,"status":"ok","state":sub.state}))
     }
@@ -115,25 +108,55 @@ pub(super) enum Command {
     },
     Authorize {},
     Revoke {},
-    Details(Item),
-    Diagnose(Item),
+    Details(SubscriptionRef),
+    Diagnose(SubscriptionRef),
     Edit {
-        item: Item,
+        item: SubscriptionRef,
         spec: Box<Spec>,
     },
-    Recover(Item),
-    Retry(Item),
-    Confirm(Item),
-    Clear(Item),
-    Remove(Item),
+    Recover(SubscriptionRef),
+    Retry(SubscriptionRef),
+    Confirm(SubscriptionRef),
+    Clear(SubscriptionRef),
+    Remove(SubscriptionRef),
     Control {
         operation: Operation,
         #[serde(default)]
         all: bool,
         #[serde(default)]
-        items: Vec<Item>,
+        items: Vec<SubscriptionRef>,
         interval_seconds: Option<NonZeroU32>,
     },
+}
+
+// Commit each reviewed version independently so a conflict cannot keep
+// the remaining listeners running when the user asks to stop them.
+pub(super) fn apply_controls(
+    rt: &mut Runtime,
+    caller: Option<&str>,
+    operation: Operation,
+    items: Vec<SubscriptionRef>,
+    interval_seconds: Option<NonZeroU32>,
+) -> Value {
+    let mut results = Vec::with_capacity(items.len());
+    let mut failures = 0;
+    for item in items {
+        match item.apply(rt, caller, operation, interval_seconds) {
+            Ok(result) => results.push(result),
+            Err(error) => {
+                failures += 1;
+                results.push(json!({"id":item.id,"status":"error","reason":error.to_string()}));
+            }
+        }
+    }
+    let status = if failures == 0 {
+        "ok"
+    } else if failures == results.len() {
+        "error"
+    } else {
+        "partial"
+    };
+    json!({"status":status,"results":results,"failed":failures})
 }
 
 impl Command {
@@ -159,7 +182,7 @@ impl Command {
                         .catalog
                         .list(None)?
                         .into_iter()
-                        .map(|s| Item {
+                        .map(|s| SubscriptionRef {
                             id: s.id,
                             version: s.version,
                         })
@@ -321,29 +344,13 @@ impl Command {
                 items,
                 interval_seconds,
                 ..
-            } => {
-                let mut results = Vec::with_capacity(items.len());
-                let mut failures = 0;
-                for item in items {
-                    match item.apply(rt, caller, operation, interval_seconds) {
-                        Ok(result) => results.push(result),
-                        Err(error) => {
-                            failures += 1;
-                            results.push(
-                                json!({"id":item.id,"status":"error","reason":error.to_string()}),
-                            );
-                        }
-                    }
-                }
-                let status = if failures == 0 {
-                    "ok"
-                } else if failures == results.len() {
-                    "error"
-                } else {
-                    "partial"
-                };
-                Ok(json!({"status":status,"results":results,"failed":failures}))
-            }
+            } => Ok(apply_controls(
+                rt,
+                Some(caller),
+                operation,
+                items,
+                interval_seconds,
+            )),
             Self::List {} => {
                 let mut rows = Vec::new();
                 for sub in rt.list(None)? {

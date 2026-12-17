@@ -42,10 +42,19 @@ impl Caller {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SubscriptionRef {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub op: String,
     pub id: Option<String>,
     pub version: Option<i64>,
+    /// Only local stop_all accepts the exact subscriptions reviewed by the user.
+    pub items: Option<Vec<SubscriptionRef>>,
     pub guild: Option<crate::message::Id>,
     pub bot_id: Option<crate::message::Id>,
     pub link: Option<String>,
@@ -140,6 +149,9 @@ fn dispatch_request(
         return Ok(result);
     }
     let request: Request = serde_json::from_value(input)?;
+    if request.items.is_some() && (scope.is_some() || request.op != "stop_all") {
+        return Err(Error::Denied);
+    }
     if request.op == "targets" && matches!(caller, Caller::Local) {
         return Ok(json!({"targets":hosts::conversations()?}));
     }
@@ -242,10 +254,17 @@ fn dispatch_request(
             );
         }
         "stop_all" if local => {
-            for s in runtime.list(None)? {
-                runtime.control(&s.id, s.version, Control::Stop)?;
-            }
-            return Ok(json!({"status":"stopped"}));
+            let items = request
+                .items
+                .filter(|v| !v.is_empty())
+                .ok_or(Error::Invalid)?;
+            return Ok(management::apply_controls(
+                runtime,
+                None,
+                management::Operation::Stop,
+                items,
+                None,
+            ));
         }
         "preview" | "apply" => {
             let spec = request.spec.ok_or(Error::Invalid)?;
@@ -581,7 +600,7 @@ impl McpSession {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct EditPreview {
-                    item: management::Item,
+                    item: SubscriptionRef,
                     spec: Spec,
                 }
                 let mut fields = args;
@@ -968,6 +987,50 @@ mod tests {
             assert_eq!(invoke(&mut runtime, &caller, input)["status"], "error");
         }
         assert_eq!(runtime.unwrap().account.bot.to_string(), "1");
+    }
+
+    #[test]
+    fn local_stop_all_continues_after_conflicts_and_skips_unreviewed_listeners() {
+        let rt = Runtime::open(Account::synthetic(), true).unwrap();
+        let start = |name: &str| {
+            let spec =
+                json!({"guild":"3","channel":"4","conversation":name,"config":{"version":1}});
+            let sub = rt
+                .catalog
+                .grant(serde_json::from_value(spec).unwrap())
+                .unwrap();
+            rt.catalog
+                .control(&sub.id, sub.version, Control::Start, "test")
+                .unwrap()
+        };
+        let a = start("a");
+        let b = start("b");
+        let input = json!({"op":"stop_all","items":[
+            {"id":a.id,"version":a.version},{"id":b.id,"version":b.version}
+        ]});
+        let c = start("c");
+        rt.catalog
+            .control(&a.id, a.version, Control::Pause, "test")
+            .unwrap();
+        let mut runtime = Some(rt);
+        let agent = Caller::Agent(Some("a".into()));
+        assert_eq!(
+            invoke(&mut runtime, &agent, input.clone())["status"],
+            "error"
+        );
+        assert_eq!(
+            invoke(&mut runtime, &Caller::Local, json!({"op":"stop_all"}))["status"],
+            "error"
+        );
+        let out = invoke(&mut runtime, &Caller::Local, input);
+        assert_eq!(out["status"], "partial");
+        assert_eq!(out["failed"], 1);
+        assert_eq!(out["results"][0]["id"], a.id);
+        assert_eq!(out["results"][0]["status"], "error");
+        let rt = runtime.unwrap();
+        assert_eq!(rt.catalog.get(&a.id).unwrap().state, State::Paused);
+        assert_eq!(rt.catalog.get(&b.id).unwrap().state, State::Stopped);
+        assert_eq!(rt.catalog.get(&c.id).unwrap().state, State::Listening);
     }
 
     #[test]
