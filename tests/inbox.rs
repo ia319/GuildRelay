@@ -3,6 +3,7 @@ mod common;
 use common::baseline;
 use guild_relay::{
     config::{Config, Mode},
+    delivery::render,
     inbox::{Action, Decision, Entry, HostState, Notice},
     message::{Author, Change, Edit, Observation},
 };
@@ -58,6 +59,10 @@ fn deletion_depends_on_each_targets_receipt() {
     assert_eq!(withdrawal.replaces_revision, Some(1));
     assert_eq!(withdrawal.action(HostState::EligibleTurn), Action::Steer);
     assert!(delivered.message().is_none());
+    let event = render(&delivered).unwrap();
+    assert_eq!(event["type"], "message.delete");
+    assert_eq!(event["message"]["id"], "14");
+    assert!(event["message"].get("content").is_none());
     assert!(delivered.acknowledge(3));
     assert_eq!(delivered.observe(&batch, delete), Decision::Ignore);
     assert!(delivered.pending().is_none());
@@ -107,6 +112,10 @@ fn an_excluded_edit_retracts_without_leaking_the_new_body() {
         Decision::Pending
     );
     assert_eq!(entry.pending().unwrap().notice, Notice::Retracted);
+    let event = render(&entry).unwrap();
+    assert_eq!(event["type"], "subscription.retract");
+    assert_eq!(event["message"]["id"], "14");
+    assert!(event["message"].get("content").is_none());
     assert!(
         !serde_json::to_string(&entry)
             .unwrap()

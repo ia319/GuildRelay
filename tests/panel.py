@@ -259,9 +259,13 @@ def embedded(page):
             state.subscriptions[0].subscription.state = "stopped";
             state.subscriptions[0].subscription.version++;
           }
-          const message = {type:"message.update",message:{id:"42",content:"<img src=x>"}};
+          const events = [
+            {type:"message.update",message:{id:"42",content:"<img src=x>"}},
+            {type:"message.delete",message:{id:"43",channel_id:"3"}},
+            {type:"subscription.retract",message:{id:"44",channel_id:"3"}}
+          ];
           result = {structuredContent: params.arguments.op === "status" ? state :
-            params.arguments.op === "read" ? {batch:{events:[message]},receipt:{id:"sample"}} : {status:"ok",window:"opening"}};
+            params.arguments.op === "read" ? {batch:{events},receipt:{id:"sample"}} : {status:"ok",window:"opening"}};
         }
         e.source.postMessage({jsonrpc:"2.0",id,result},"*");
       });
@@ -295,9 +299,13 @@ def embedded(page):
     assert "Owned by this agent" in frame.inner_text("#list")
     frame.get_by_role("button", name="Read pending").click()
     frame.get_by_text("Edited", exact=True).wait_for()
+    for title, number in [("Deleted", "43"), ("No longer included", "44")]:
+        entry = frame.locator(".messages .route").filter(has_text=title)
+        assert "Message " + number in entry.inner_text()
     assert "<img src=x>" in frame.inner_text("dialog")
     assert not frame.locator("dialog img").count()
     frame.get_by_role("button", name="Mark this batch read").click()
+    assert "Mark 3 updates as read?" in frame.inner_text("dialog")
     frame.get_by_role("button", name="Cancel").click()
     assert "ack" not in page.evaluate("commands")
     assert not frame.get_by_role("button", name="Stop all").count()
