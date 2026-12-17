@@ -113,23 +113,42 @@ def local(page):
     page.get_by_label("Channel or public thread").select_option("3")
     page.click("text=Find recent conversations")
     page.get_by_label("Destination").select_option("thread")
-    page.click("text=Filters and threads")
+    tabs = page.get_by_role("tablist")
+    preview = page.get_by_role("button", name="Preview")
+    origin = [locator.bounding_box()["y"] for locator in (tabs, preview)]
+    tabs.get_by_role("tab", name="Filters").click()
     page.get_by_label("Exclude keywords").fill("draft\nprivate")
     page.get_by_label("Include role IDs").fill("123456789012345678")
     page.get_by_label("Exclude regular expressions").fill("^test")
     page.get_by_label("Include message type numbers").fill("0\n19")
-    page.click("text=Delivery rules and access")
+    tabs.get_by_role("tab", name="Messages").click()
+    page.get_by_label("Post owner ID").fill("234")
+    tabs.get_by_role("tab", name="Messages").press("ArrowRight")
+    assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
     page.get_by_role("combobox", name="Attachments",exact=True).select_option("automatic")
+    tabs.get_by_role("tab", name="General").click()
+    preview.click()
+    assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
+    assert page.get_by_label("Automatic MIME types").evaluate("field => field === document.activeElement")
     page.get_by_label("Automatic MIME types").fill("text/plain")
     page.get_by_label("Automatic bytes").fill("4096")
+    assert [locator.bounding_box()["y"] for locator in (tabs, preview)] == origin
+    assert page.get_by_role("tabpanel").count() == 1
+    assert page.locator("dialog").evaluate("dialog => dialog.scrollTop === 0")
     fits(page)
     page.click("text=Preview")
     page.wait_for_selector("text=Approve subscription")
     assert not page.evaluate("calls.some(v=>v.op==='apply')")
+    page.get_by_role("button", name="Back", exact=True).click()
+    assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
+    tabs.get_by_role("tab", name="Filters").click()
+    assert page.get_by_label("Exclude keywords").input_value() == "draft\nprivate"
+    preview.click()
     fits(page)
     page.click("text=Save stopped")
     spec = page.evaluate("calls.find(v=>v.op==='apply').spec")
     assert spec["channel"] == "3" and spec["conversation"] == "thread"
+    assert spec["selection"]["post_owner"] == "234"
     assert spec["config"]["filter"]["exclude_keywords"] == ["draft", "private"]
     assert spec["config"]["filter"]["include_role_ids"] == ["123456789012345678"]
     assert spec["config"]["filter"]["include_message_types"] == [0,19]
@@ -255,6 +274,17 @@ def embedded(page):
     frame.get_by_role("button", name="Stop", exact=True).click()
     frame.get_by_role("button", name="Start", exact=True).wait_for()
     assert frame.get_by_role("button", name="Edit subscription").count()
+    frame.get_by_role("button", name="Edit subscription").click()
+    frame.get_by_role("tab", name="Filters").click()
+    frame.get_by_label("Include keywords").fill("keep this draft")
+    frame.get_by_role("tab", name="Advanced").click()
+    frame.get_by_role("tab", name="Advanced").press("Home")
+    assert frame.get_by_role("tab", name="General", selected=True).count() == 1
+    assert "customer-feedback" in frame.get_by_role("tabpanel").inner_text()
+    frame.get_by_role("tab", name="Filters").click()
+    assert frame.get_by_label("Include keywords").input_value() == "keep this draft"
+    frame.get_by_role("button", name="Cancel").click()
+    assert "apply" not in page.evaluate("commands")
     page.evaluate("""() => {
       Object.assign(state.subscriptions[0].subscription,{state:"blocked",reason:"delivery_not_confirmed"});
       state.subscriptions[0].subscription.in_flight = {id:"uncertain"};

@@ -125,12 +125,48 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .credentials main { padding: 24px; justify-content: center }
 .credentials form { gap: 12px }
 .credentials button { margin-top: 4px; padding-block: 11px }
+/* Only the active section scrolls. Keep the title, tabs and preview in place. */
+#sheet[open]:has(.subscription) {
+  width: min(692px, 95%); height: min(720px, 92svh); overflow: hidden;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+}
+#sheet:has(.subscription) #body { grid-template-rows: minmax(0, 1fr) }
+.subscription { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 0 }
+.subscription.review { grid-template-rows: minmax(0, 1fr) auto }
+.review-summary { overflow: auto; overscroll-behavior: contain; align-content: start; padding-bottom: 16px }
+.review-summary pre { max-height: none; overflow: visible }
+.editor-tabs { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--soft); padding: 4px; border-radius: 12px }
+.editor-tabs button { padding: 7px 4px; color: var(--muted); background: transparent; border: none; border-radius: 9px }
+.editor-tabs button:hover { color: var(--ink) }
+.editor-tabs [aria-selected="true"] { color: var(--ink); background: var(--page); box-shadow: 0 1px 4px #0002; font-weight: 600 }
+.editor-section {
+  display: grid; align-content: start; align-items: end; gap: 16px; padding: 20px 6px;
+  margin-inline: -6px; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 12px;
+}
+.editor-section textarea { resize: vertical }
+.editor-section input[type=checkbox] { order: -1 }
+.editor-section h3 { font-size: 15px }
+.editor-section > h3:not(:first-child) { margin-top: 6px; padding-top: 18px; border-top: 1px solid var(--line) }
+.section-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px }
+.section-title button { font-size: 13px }
+.field-grid { display: grid; align-items: end; gap: 10px 16px }
+.field-grid + .field-grid { border-top: 1px solid var(--line); padding-top: 16px }
+.route { display: grid; gap: 5px; padding: 16px; border-radius: 14px; background: var(--soft) }
+.editor-actions { border-top: 1px solid var(--line); padding-top: 16px }
+#sheet:has(.subscription) #error { max-height: 16svh; overflow: auto }
 @media (min-width: 550px) {
-  .pickers { grid-template-columns: 1fr 1fr }
-  .pickers > :first-child { grid-column: 1 / -1 }
-  .subscription { grid-template-columns: 1fr 1fr; align-items: end }
-  .subscription > :not(label) { grid-column: 1 / -1 }
-  .subscription > label:has(+ label[hidden]) { grid-column: 1 / -1 }
+  .editor-section, .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .editor-section :is(.wide, h3, small, .field-grid, .route, .section-title),
+  .field-grid > label:has(+ label[hidden]) { grid-column: 1 / -1 }
+}
+@media (max-width: 400px) {
+  .editor-tabs { grid-template-columns: repeat(2, 1fr) }
+  .editor-tabs button { padding: 5px 2px; font-size: 13px }
+}
+@media (max-height: 480px) {
+  #sheet[open]:has(.subscription) { padding-block: 10px; height: 97svh; max-height: 97svh }
+  #sheet:has(.subscription) > .bar { margin-bottom: 8px }
+  .editor-actions { padding-top: 8px }
 }
 @media (max-width: 720px) {
   #list:has(article) { grid-template-columns: minmax(0, 1fr); gap: 16px }
