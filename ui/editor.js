@@ -98,8 +98,8 @@ async function directory(op, fields = {}) {
   return values;
 }
 
-function edit(sub) {
-  const original = sub?.spec || {};
+function edit(sub, template) {
+  const original = sub?.spec || template || {};
   const config = original.config || {};
   const selection = original.selection || {};
   const delivery = config.delivery || {};
@@ -111,6 +111,9 @@ function edit(sub) {
   const source = node("div", null, "field-grid");
   const target = node("div", null, "field-grid");
   general.append(source, target);
+  if (template) {
+    general.prepend(node("small", "Copied task, filters, rules and permissions. Choose a new source and destination. Review access before saving."));
+  }
   let guild, channel, link, destination, manual;
   if (sub) {
     source.append(node("h3", "Discord source"), node("div", "#" + (sub.source_name || original.channel), "wide"),
@@ -311,7 +314,7 @@ function edit(sub) {
     };
     let checked;
     try {
-      checked = await request("preview", {spec});
+      checked = await request("preview", {spec, ...(sub && bridge.global ? {item:reference(sub)} : {})});
     } catch (error) {
       if (!form.isConnected) return;
       if (manual && error.message === "invalid_or_unsupported_target") {
@@ -354,10 +357,15 @@ function edit(sub) {
     if (!sub || bridge.local) actions.append(button("Save and start", () => save(true), "primary"));
     const review = node("section", null, "subscription review");
     const summary = node("div", null, "review-summary stack");
-    summary.append(node("h3", "#" + (checked.source?.name || sub?.source_name || from.channel) + " → " + checked.spec.conversation),
-      node("p", deliveryConsent(checked.spec.config.delivery.mode)));
-    if (sub) summary.append(node("p", "Saved messages stay in the inbox. If pending messages conflict with these settings, the edit will stop for review.", "blocked"));
-    summary.append(node("pre", JSON.stringify(checked.spec, null, 2)));
+    const sourceName = checked.source?.name || sub?.source_name ||
+      (channel?.value === from.channel ? channel.selectedOptions[0].text.replace(/^#/, "") : undefined);
+    const route = routeSummary({spec:checked.spec,source_name:sourceName});
+    if (destination?.value) route.append(node("small", destination.selectedOptions[0].text));
+    summary.append(route, node("p", deliveryConsent(checked.spec.config.delivery.mode)));
+    if (checked.access_checked === false) summary.append(node("small", "Source access is checked when you save."));
+    if (sub) summary.append(node("p", "Saving keeps the inbox. Incompatible changes are rejected." +
+      (bridge.local ? "" : " Monitoring stays stopped.")));
+    summary.append(settingsSummary(checked.spec, sub?.spec));
     review.append(summary, actions);
     show("Approve subscription", review);
     actions.firstElementChild.focus();

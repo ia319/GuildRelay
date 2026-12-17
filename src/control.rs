@@ -575,6 +575,25 @@ impl McpSession {
                 summary["hosts"] = json!(Host::ALL.map(Host::capabilities));
                 return Ok(summary);
             }
+            Some("preview") if args.get("item").is_some() => {
+                // Edits keep a saved destination, including local reader aliases.
+                // New subscriptions still require the host's destination parser.
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct EditPreview {
+                    item: management::Item,
+                    spec: Spec,
+                }
+                let mut fields = args;
+                fields.as_object_mut().ok_or(Error::Invalid)?.remove("op");
+                let EditPreview { item, spec } = serde_json::from_value(fields)?;
+                if let Some(status) = self.connect_for_request(runtime, caller)? {
+                    return Ok(status);
+                }
+                item.load(runtime.as_ref().ok_or(Error::Denied)?)?
+                    .check_edit(&spec)?;
+                return Ok(json!({"status":"preview","spec":spec,"access_checked":false}));
+            }
             Some("source" | "preview" | "guilds" | "channels" | "threads" | "open_local") => {
                 return Ok(self.scoped_call(runtime, caller, args));
             }
@@ -777,6 +796,8 @@ impl McpSession {
                     "open_local"
                 ]);
                 schema["properties"]["action"] = json!({"type":"string","enum":SIDEBAR_ACTIONS});
+                schema["properties"]["item"]["description"] =
+                    json!("Saved subscription ID and version for previewing or saving an edit.");
                 if let Some(fields) = schema["properties"].as_object_mut() {
                     for field in ["all", "query", "file", "receipt"] {
                         fields.remove(field);
@@ -1083,6 +1104,53 @@ mod tests {
             json!([])
         );
         assert!(session.pending.is_none() && session.grants.is_empty());
+    }
+
+    #[test]
+    fn sidebar_preview_preserves_saved_targets_and_rejects_stale_edits() {
+        let rt = subscription_fixture();
+        let mut sub = rt
+            .catalog
+            .grant(
+                serde_json::from_value(json!({
+                    "guild":"3","channel":"4","conversation":"reader:reports",
+                    "config":{"version":1,"delivery":{"mode":"on_demand"}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut runtime = Some(rt);
+        let mut session = McpSession::default();
+        let caller = Caller::Sidebar("global".into(), 42);
+        let mut preview =
+            json!({"op":"preview","spec":sub.spec,"item":{"id":sub.id,"version":sub.version}});
+        let mut page = |args| session.sidebar_call(&mut runtime, &caller, args);
+        assert_eq!(page(preview.clone()).unwrap()["status"], "preview");
+        preview["spec"]["conversation"] = json!("other");
+        assert!(matches!(page(preview.clone()), Err(Error::Conflict)));
+        preview["spec"] = json!(sub.spec);
+        preview["item"]["version"] = json!(sub.version + 1);
+        assert!(matches!(page(preview), Err(Error::Conflict)));
+        sub.in_flight = Some(crate::delivery::Receipt {
+            id: "delivery-test".into(),
+            revisions: vec![],
+        });
+        runtime.as_mut().unwrap().catalog.save(&mut sub).unwrap();
+        let summary = session
+            .sidebar_call(&mut runtime, &caller, json!({"op":"status"}))
+            .unwrap();
+        let row = &summary["subscriptions"][0];
+        assert_eq!(row["delivery_id"], "delivery-test");
+        assert_eq!(row["host"], "reader");
+        assert!(row.get("revisions").is_none());
+        let agent = management::Command::List {}
+            .execute(
+                runtime.as_mut().unwrap(),
+                &Caller::Agent(Some("global".into())),
+                &mut vec![],
+            )
+            .unwrap();
+        assert!(agent["subscriptions"][0].get("delivery_id").is_none());
     }
 
     #[test]

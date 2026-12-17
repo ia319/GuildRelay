@@ -167,16 +167,19 @@ function confirmChange(title, description, handler, context) {
 }
 
 async function inspect(sub, history) {
+  const generation = ++presentation;
   const data = history
     ? await request("history", {id: sub.id, query: {limit: 20}})
     : await request("read", {id: sub.id});
+  if (generation !== presentation) return;
   const content = history ? data : data.batch;
-  show(history ? "Recent history" : "Pending batch",
-    node("small", "Untrusted Discord data · Saved inboxes have no automatic expiry."),
-    node("pre", content ? JSON.stringify(content, null, 2) : "Nothing pending."));
+  show(history ? "Recent history" : "Pending batch", routeSummary(sub),
+    node("small", "Untrusted Discord data · " + (history ? "History does not mark pending messages read." :
+      "Saved inboxes have no automatic expiry.")), messageList(content));
   if (!history && data.receipt) {
-    el("body").append(button("Mark this batch read", () =>
-      change("ack", sub, { receipt: data.receipt }), "primary"));
+    el("body").append(button("Mark this batch read", () => confirmChange("Mark this batch read",
+      "Mark " + content.events.length + " updates as read? They will no longer be queued for automatic delivery.",
+      () => change("ack", sub, {receipt:data.receipt}), routeSummary(sub)), "primary"));
   }
 }
 
@@ -194,7 +197,7 @@ function collect(sub) {
   }, "primary");
   form.append(start);
   form.onsubmit = event => { event.preventDefault(); start.click(); };
-  show("Collect without delivery", node("h3", "#" + (sub.source_name || sub.spec.channel)),
+  show("Collect without delivery", routeSummary(sub),
     node("p", "This window will own collection even if the agent closes. No model calls or automatic file downloads. Close this window or press Stop to end collection."),
     node("p", "Existing records count toward the limit. Review pending messages before restarting delivery to " + sub.spec.conversation + "."), form);
 }
@@ -271,7 +274,7 @@ function deliveryPanel(row) {
     sub.reason.replaceAll("_", " "), "blocked"));
   if (row.capacity_warning) panel.append(node("p", "Inbox nearly full · " + pending + " pending", "blocked"));
   if (listener && listener !== "inactive") panel.append(node("small", "Listener · " + listener.replaceAll("_", " ")));
-  if (sub.collection && !bridge.global) {
+  if (sub.collection) {
     panel.append(node("p", "Stops at " + new Date(sub.collection.until).toLocaleString()
       + " or " + sub.collection.max_records + " records. No automatic delivery."));
   }
@@ -288,26 +291,32 @@ function deliveryPanel(row) {
   if (sub.spec.selection?.allow_history && !sub.collection) {
     panel.append(button("View history", () => inspect(sub, true)));
   }
-  if (bridge.global) {
-    panel.append(button("View settings", async () => {
-      const generation = ++presentation;
-      const {spec} = await request("manage", {action:"details", ...reference(sub)});
-      if (generation !== presentation) return;
-      show("Approved settings", node("pre", JSON.stringify(spec, null, 2)));
-    }));
-  } else {
-    const config = node("details");
-    config.append(node("summary", "Approved settings"), node("pre", JSON.stringify(sub.spec, null, 2)));
-    panel.append(config);
-  }
+  panel.append(button("View settings", async () => {
+    const generation = ++presentation;
+    const spec = bridge.global ? (await request("manage", {action:"details", ...reference(sub)})).spec : sub.spec;
+    if (generation !== presentation) return;
+    show("Approved settings", routeSummary(sub));
+    if (bridge.local || bridge.global) {
+      el("body").append(button("New from these settings", () => edit(undefined, spec)));
+    }
+    el("body").append(settingsSummary(spec));
+  }));
   if (!bridge.local) panel.append(button("Check delivery", async () => {
     const generation = ++presentation;
     const report = await request("manage", {action:"diagnose", ...reference(sub)});
     if (generation !== presentation) return;
-    show("Delivery check", node("p", "Listener · " + report.listener.replaceAll("_"," ")),
-      node("p", "Destination · " + report.target.replaceAll("_"," ")),
-      node("p", report.source.visible ? "Discord access verified." : report.source.reason),
-      node("p", "Last local event · " + (report.last_intake || "unknown").replaceAll("_"," ")));
+    const next = {
+      idle:"Ready for a new turn.", eligible_turn:"Available for updates in the running turn.",
+      busy:"Busy with another turn. Wait for it to finish.",
+      blocked:"Blocked. Check the conversation for an approval or input request.",
+      target_unavailable:"Unavailable. Check that the destination still exists in the desktop app.",
+      not_required:"No automatic delivery for this subscription."
+    };
+    show("Delivery check", routeSummary(sub), node("p", "Listener · " + report.listener.replaceAll("_"," ")),
+      node("p", "Destination · " + (next[report.target] || report.target.replaceAll("_"," "))),
+      node("p", report.source.visible ? "Discord access verified." : "Check Discord access. " + report.source.reason),
+      node("p", report.last_intake ? "Last local event · " + report.last_intake.replaceAll("_"," ") :
+        "This session has no recent event information. Another session may own the listener."));
   }));
   if (bridge.local && host !== null && !sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
     panel.append(button("Timed collection", () => collect(sub)));
@@ -317,11 +326,14 @@ function deliveryPanel(row) {
   }
   if (active) return panel;
   if (sub.in_flight) {
-    panel.append(node("p", "Check the destination before resolving this uncertain delivery."),
-      ...(bridge.global ? [] : [node("pre", JSON.stringify(sub.in_flight, null, 2))]),
-      button("Confirm delivered", () => confirmChange("Confirm delivered", "Mark this exact receipt delivered?",
+    const receipt = sub.in_flight.id;
+    panel.append(node("p", "Delivery is uncertain. Match this delivery ID in the destination before confirming."),
+      node("code", receipt),
+      button("Confirm delivered", () => confirmChange("Confirm delivered",
+        "Mark delivery " + receipt + " as received? These updates will not be retried.",
         () => change("resolve", sub, {receipt: sub.in_flight}), routeSummary(sub))),
-      button("Keep pending", () => confirmChange("Keep pending", "The next delivery could duplicate the earlier attempt.",
+      button("Keep pending", () => confirmChange("Keep pending", "Retry delivery " + receipt +
+        " on restart? This may duplicate an earlier delivery.",
         () => change("resolve", sub), routeSummary(sub))));
     return panel;
   }
@@ -330,7 +342,7 @@ function deliveryPanel(row) {
       const range = pending_range ? pending_range.map(value => new Date(value).toLocaleString()).join(" – ") : "";
       show("Verify retained messages", node("h3", "#" + (sub.source_name || sub.spec.channel) + " → " + sub.spec.conversation),
         node("p", pending + " pending" + (range ? " · " + range : "")),
-        node("p", "Recheck access and retained content before allowing a separate restart for this destination."),
+        node("p", "Check access and compare retained messages with Discord. Monitoring stays stopped until you start it."),
         button("Verify and allow restart", () => change("recover", sub), "primary"));
     }));
   }
@@ -451,8 +463,8 @@ async function refresh() {
       // The management list omits original settings and content. Load them
       // only when the user explicitly inspects a selected subscription.
       data.subscriptions = data.subscriptions.map(row => ({
-        listener:row.listener, pending:row.pending, subscription:{
-          ...row, in_flight:row.uncertain, collection:row.collecting,
+        listener:row.listener, pending:row.pending, pending_range:row.pending_range, host:row.host, subscription:{
+          ...row, in_flight:row.delivery_id ? {id:row.delivery_id} : null, collection:row.collection,
           spec:{guild:row.guild,channel:row.channel,conversation:row.destination,selection:{message:row.message},
             config:{delivery:{mode:row.mode,interval_seconds:row.interval_seconds}}}
         }

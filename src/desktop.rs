@@ -165,6 +165,7 @@ fn local_page() -> String {
         .replace("<!-- brand -->", include_str!("../assets/guild-relay.svg"))
         .replace("/* bridge */", include_str!("../ui/bridges/webview.js"))
         .replace("/* conditions */", include_str!("../ui/conditions.js"))
+        .replace("/* review */", include_str!("../ui/review.js"))
         .replace("/* editor */", include_str!("../ui/editor.js"))
         .replace("/* app */", include_str!("../ui/app.js"))
 }

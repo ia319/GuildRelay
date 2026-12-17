@@ -66,7 +66,7 @@ impl Item {
         Ok(format!("subscription {} (v{})", self.id, self.version))
     }
 
-    fn load(&self, rt: &Runtime) -> Result<Subscription> {
+    pub(super) fn load(&self, rt: &Runtime) -> Result<Subscription> {
         let sub = rt.catalog.get(&self.id)?;
         if sub.version != self.version {
             return Err(Error::Conflict);
@@ -348,15 +348,32 @@ impl Command {
                 let mut rows = Vec::new();
                 for sub in rt.list(None)? {
                     let delivery = &sub.spec.config.delivery;
-                    rows.push(json!({
+                    let pending = rt.catalog.count(&sub)?;
+                    let mut row = json!({
                         "id":sub.id,"version":sub.version,"guild":sub.spec.guild,
                         "channel":sub.spec.channel,"message":sub.spec.selection.message,
                         "source_name":sub.source_name,"destination":sub.spec.conversation,
                         "mode":delivery.mode,"interval_seconds":delivery.interval_seconds,
-                        "pending":rt.catalog.count(&sub)?,"state":sub.state,"reason":sub.reason,
+                        "pending":pending,"state":sub.state,"reason":sub.reason,
                         "uncertain":sub.in_flight.is_some(),"gap":sub.gap,"last_delivery":sub.last_delivery,
                         "listener":rt.listener_status(&sub),"collecting":sub.collection.is_some()
-                    }));
+                    });
+                    // Only the user view needs recovery metadata. Never expose
+                    // the message keys inside a receipt through a summary.
+                    if matches!(requester, Caller::Sidebar(..)) {
+                        row["host"] = json!(
+                            hosts::Host::resolve(&sub.spec.conversation)
+                                .ok()
+                                .map(hosts::Host::key)
+                        );
+                        row["collection"] = json!(sub.collection);
+                        row["delivery_id"] =
+                            json!(sub.in_flight.as_ref().map(|receipt| &receipt.id));
+                        if pending > 0 && sub.reason.is_some() {
+                            row["pending_range"] = json!(rt.catalog.pending_range(&sub)?);
+                        }
+                    }
+                    rows.push(row);
                 }
                 Ok(
                     json!({"status":"ok","bot":rt.account.name,"bot_id":rt.account.bot,"subscriptions":rows}),

@@ -122,6 +122,12 @@ dialog::backdrop { background: #0005 }
 .detail-fields { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; margin: 4px 0 }
 .detail-fields dt { color: var(--muted) }
 .detail-fields dd { margin: 0; user-select: text }
+.settings-summary { align-content: start }
+.settings-summary .detail-fields { grid-template-columns: minmax(0, 32%) 1fr; padding-block: 10px }
+.settings-summary dd, .messages .route { white-space: pre-wrap }
+.settings-summary dd small { display: block; margin-top: 4px }
+.raw-data pre { margin-top: 10px }
+.messages { max-height: 48svh; overflow: auto }
 #close { font-size: 21px; line-height: 1; width: 32px; height: 32px; border: none; padding: 0 }
 #body .actions { justify-content: flex-end }
 #error { margin-top: 16px }
@@ -201,7 +207,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   .delivery { padding: 16px; margin-bottom: 8px }
 }
 @media (max-width: 460px) {
-  .detail-fields { grid-template-columns: 1fr; gap: 3px }
+  .detail-fields, .settings-summary .detail-fields { grid-template-columns: 1fr; gap: 3px }
   .detail-fields dt { font-size: 12px }
   .detail-fields dd { margin-bottom: 8px }
   header { padding-block: 17px }

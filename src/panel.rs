@@ -47,6 +47,7 @@ pub(crate) fn read(uri: &Value) -> Option<Value> {
             if uri == MANAGER { "global" } else { "thread" },
         )
         .replace("/* conditions */", include_str!("../ui/conditions.js"))
+        .replace("/* review */", include_str!("../ui/review.js"))
         .replace("/* editor */", include_str!("../ui/editor.js"))
         .replace("/* app */", include_str!("../ui/app.js"));
     Some(json!({"contents":[{"uri":uri,"mimeType":MIME,"text":html}]}))

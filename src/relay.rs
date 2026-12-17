@@ -117,6 +117,21 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// A settings edit keeps the original inbox and cannot redirect its messages.
+    pub(crate) fn check_edit(&self, spec: &Spec) -> Result<()> {
+        if self.state != State::Stopped
+            || self.in_flight.is_some()
+            || self.collection.is_some()
+            || self.spec.guild != spec.guild
+            || self.spec.channel != spec.channel
+            || self.spec.conversation != spec.conversation
+            || self.spec.selection.message != spec.selection.message
+        {
+            return Err(Error::Conflict);
+        }
+        spec.validate()
+    }
+
     pub fn source(&self) -> Channel {
         Channel {
             guild: self.spec.guild,
@@ -387,17 +402,7 @@ impl Catalog {
     /// Reconfigure a stopped binding and its complete pending set atomically.
     /// Include shadowed routes: removing a narrower grant can reveal them later.
     pub(crate) fn edit(&mut self, mut sub: Subscription, spec: Spec) -> Result<Subscription> {
-        if sub.state != State::Stopped
-            || sub.in_flight.is_some()
-            || sub.collection.is_some()
-            || sub.spec.guild != spec.guild
-            || sub.spec.channel != spec.channel
-            || sub.spec.conversation != spec.conversation
-            || sub.spec.selection.message != spec.selection.message
-        {
-            return Err(Error::Conflict);
-        }
-        spec.validate()?;
+        sub.check_edit(&spec)?;
         let tx = rusqlite::Transaction::new_unchecked(
             &self.store.db,
             rusqlite::TransactionBehavior::Immediate,

@@ -20,6 +20,7 @@ def document(bridge, view="thread"):
             .replace("__GUILD_RELAY_VERSION__", version)
             .replace("__GUILD_RELAY_VIEW__", view)
             .replace("/* conditions */", asset("conditions.js"))
+            .replace("/* review */", asset("review.js"))
             .replace("/* editor */", asset("editor.js"))
             .replace("/* app */", asset("app.js")))
 
@@ -151,6 +152,11 @@ def local(page):
     fits(page)
     page.click("text=Preview")
     page.wait_for_selector("text=Approve subscription")
+    assert "release,urgent" in page.inner_text("dialog")
+    assert not page.locator("dialog pre").count()
+    page.get_by_text("Show JSON", exact=True).click()
+    page.locator("dialog pre").wait_for()
+    assert "include_keywords" in page.inner_text("dialog pre")
     assert not page.evaluate("calls.some(v=>v.op==='apply')")
     page.get_by_role("button", name="Back", exact=True).click()
     assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
@@ -253,7 +259,9 @@ def embedded(page):
             state.subscriptions[0].subscription.state = "stopped";
             state.subscriptions[0].subscription.version++;
           }
-          result = {structuredContent: params.arguments.op === "status" ? state : {status:"ok",window:"opening"}};
+          const message = {type:"message.update",message:{id:"42",content:"<img src=x>"}};
+          result = {structuredContent: params.arguments.op === "status" ? state :
+            params.arguments.op === "read" ? {batch:{events:[message]},receipt:{id:"sample"}} : {status:"ok",window:"opening"}};
         }
         e.source.postMessage({jsonrpc:"2.0",id,result},"*");
       });
@@ -285,6 +293,13 @@ def embedded(page):
     frame.evaluate("refresh()")
     assert "Every 60s" in frame.inner_text("#list")
     assert "Owned by this agent" in frame.inner_text("#list")
+    frame.get_by_role("button", name="Read pending").click()
+    frame.get_by_text("Edited", exact=True).wait_for()
+    assert "<img src=x>" in frame.inner_text("dialog")
+    assert not frame.locator("dialog img").count()
+    frame.get_by_role("button", name="Mark this batch read").click()
+    frame.get_by_role("button", name="Cancel").click()
+    assert "ack" not in page.evaluate("commands")
     assert not frame.get_by_role("button", name="Stop all").count()
     fits(frame)
     page.evaluate("state.subscriptions[0].subscription.spec.config.delivery.interval_seconds=600")
@@ -344,6 +359,10 @@ def sidebar(page):
               destination:"conversation-"+i,interval_seconds:100+i}))],
             hosts:[{prefix:"",name:"Codex",automatic:true,discovery:true}]});
           if (input.op==="source") Object.assign(data,{guild:"3",channel:"4"});
+          if (input.action==="details") data.spec={guild:"3",channel:"4",conversation:"dest",task:"Original",
+            config:{version:1,delivery:{mode:"batch",interval_seconds:60},
+              rules:[{event:"message.update",mode:"immediate",busy_policy:"steer",changed_fields_any:["content"],
+                filter:{include_keywords:["release,urgent"]}}]}};
           if (input.op==="preview") Object.assign(data,{spec:input.spec,status:"preview"});
           if (input.op==="preview" && input.spec.conversation==="reader:sample")
             Object.assign(data,{status:"error",reason:"invalid_or_unsupported_target"});
@@ -421,6 +440,22 @@ def sidebar(page):
     frame.evaluate("refresh()")
     assert "To dest" in panel.inner_text()
     fits(frame)
+    frame.get_by_role("button", name="View settings").click()
+    frame.get_by_role("button", name="New from these settings").click()
+    assert frame.get_by_label("Discord link").input_value() == ""
+    assert frame.get_by_label("Conversation link or ID").input_value() == ""
+    assert frame.get_by_label("Instructions for the agent").input_value() == "Original"
+    frame.get_by_role("button", name="Cancel").click()
+    frame.get_by_role("button", name="Edit subscription").click()
+    frame.get_by_label("Instructions for the agent").fill("Only outages")
+    frame.get_by_role("button", name="Preview").click()
+    frame.get_by_role("heading", name="Changes", exact=True).wait_for()
+    assert "Previously · Original" in frame.inner_text("dialog")
+    assert "Only outages" in frame.inner_text("dialog")
+    draft = page.evaluate("calls.filter(c => c.arguments.op === 'preview').at(-1).arguments")
+    assert draft["item"] == {"id":"saved","version":3}
+    assert draft["spec"]["config"]["rules"][0]["filter"]["include_keywords"] == ["release,urgent"]
+    frame.click("#close")
     frame.evaluate("""() => {
       const send = bridge.send.bind(bridge);
       bridge.send = input => {
