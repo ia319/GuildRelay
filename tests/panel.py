@@ -19,6 +19,7 @@ def document(bridge, view="thread"):
             .replace("/* bridge */", asset(f"bridges/{bridge}.js"))
             .replace("__GUILD_RELAY_VERSION__", version)
             .replace("__GUILD_RELAY_VIEW__", view)
+            .replace("/* conditions */", asset("conditions.js"))
             .replace("/* editor */", asset("editor.js"))
             .replace("/* app */", asset("app.js")))
 
@@ -109,7 +110,7 @@ def local(page):
     assert page.locator("img").count() == 0
     fits(page)
     page.click("text=New subscription")
-    page.get_by_label("Or choose a server").select_option("1")
+    page.get_by_role("combobox", name="Server").select_option("1")
     page.get_by_label("Channel or public thread").select_option("3")
     page.click("text=Find recent conversations")
     page.get_by_label("Destination").select_option("thread")
@@ -117,20 +118,32 @@ def local(page):
     preview = page.get_by_role("button", name="Preview")
     origin = [locator.bounding_box()["y"] for locator in (tabs, preview)]
     tabs.get_by_role("tab", name="Filters").click()
-    page.get_by_label("Exclude keywords").fill("draft\nprivate")
-    page.get_by_label("Include role IDs").fill("123456789012345678")
-    page.get_by_label("Exclude regular expressions").fill("^test")
-    page.get_by_label("Include message type numbers").fill("0\n19")
+    page.get_by_role("textbox",name="Exclude keywords",exact=True).fill("draft\nprivate")
+    page.get_by_role("textbox",name="Exclude keywords",exact=True).press("Enter")
+    page.get_by_role("group", name="Include senders").get_by_label("Bots").check()
+    page.get_by_role("textbox",name="Include role IDs",exact=True).fill("123456789012345678")
+    page.get_by_role("textbox",name="Exclude regular expressions",exact=True).fill("^test")
+    page.get_by_role("group", name="Include message types").get_by_label("Regular").check()
+    page.get_by_role("textbox",name="Include message type numbers",exact=True).fill("19")
     tabs.get_by_role("tab", name="Messages").click()
     page.get_by_label("Post owner ID").fill("234")
     tabs.get_by_role("tab", name="Messages").press("ArrowRight")
+    assert tabs.get_by_role("tab", name="Rules", selected=True).count() == 1
+    page.get_by_role("button", name="Add rule").click()
+    page.get_by_role("combobox", name="When").select_option("message.update")
+    page.get_by_label("Text", exact=True).check()
+    page.get_by_text("Additional filters", exact=True).click()
+    page.get_by_role("tabpanel").get_by_role("textbox", name="Include keywords").fill("release,urgent")
+    page.get_by_role("button", name="Add rule").click()
+    page.get_by_role("button", name="Move up").last.click()
+    tabs.get_by_role("tab", name="Rules").press("ArrowRight")
     assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
     page.get_by_role("combobox", name="Attachments",exact=True).select_option("automatic")
     tabs.get_by_role("tab", name="General").click()
     preview.click()
     assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
-    assert page.get_by_label("Automatic MIME types").evaluate("field => field === document.activeElement")
-    page.get_by_label("Automatic MIME types").fill("text/plain")
+    assert page.get_by_label("PNG").evaluate("field => field === document.activeElement")
+    page.get_by_label("Plain text").check()
     page.get_by_label("Automatic bytes").fill("4096")
     assert [locator.bounding_box()["y"] for locator in (tabs, preview)] == origin
     assert page.get_by_role("tabpanel").count() == 1
@@ -142,7 +155,7 @@ def local(page):
     page.get_by_role("button", name="Back", exact=True).click()
     assert tabs.get_by_role("tab", name="Advanced", selected=True).count() == 1
     tabs.get_by_role("tab", name="Filters").click()
-    assert page.get_by_label("Exclude keywords").input_value() == "draft\nprivate"
+    assert page.get_by_role("button",name="Remove private").is_visible()
     preview.click()
     fits(page)
     page.click("text=Save stopped")
@@ -150,6 +163,11 @@ def local(page):
     assert spec["channel"] == "3" and spec["conversation"] == "thread"
     assert spec["selection"]["post_owner"] == "234"
     assert spec["config"]["filter"]["exclude_keywords"] == ["draft", "private"]
+    assert spec["config"]["filter"]["include_sources"] == ["bot"]
+    rules = spec["config"]["rules"]
+    assert [r["event"] for r in rules] == ["message.create", "message.update"]
+    assert rules[1]["changed_fields_any"] == ["content"]
+    assert rules[1]["filter"]["include_keywords"] == ["release,urgent"]
     assert spec["config"]["filter"]["include_role_ids"] == ["123456789012345678"]
     assert spec["config"]["filter"]["include_message_types"] == [0,19]
     assert spec["config"]["filter"]["exclude_patterns"] == ["^test"]
@@ -157,7 +175,7 @@ def local(page):
     assert not page.evaluate("calls.some(v=>v.op==='start')")
     page.click("text=New subscription")
     page.get_by_label("Discord link").fill("https://discord.com/channels/1/2/6")
-    page.get_by_label("Or enter an ID").fill("reader:sample")
+    page.get_by_label("Conversation ID or reader alias").fill("reader:sample")
     assert page.get_by_role("combobox", name="Delivery", exact=True).is_disabled()
     page.click("text=Preview")
     page.click("text=Save and start")
@@ -172,7 +190,7 @@ def local(page):
     }""")
     page.click("text=New subscription")
     page.get_by_label("Discord link").fill("https://discord.com/channels/1/2/6")
-    page.get_by_label("Or enter an ID").fill("reader:sample")
+    page.get_by_label("Conversation ID or reader alias").fill("reader:sample")
     page.click("text=Preview")
     page.wait_for_function("typeof finishPreview === 'function'")
     page.keyboard.press("Escape")
@@ -254,7 +272,7 @@ def embedded(page):
     assert not frame.get_by_role("button", name="Open locally").count()
     frame.get_by_role("button", name="New subscription").click()
     frame.wait_for_selector("text=Destination · This conversation")
-    assert not frame.get_by_label("Or paste a conversation").count()
+    assert not frame.get_by_label("Conversation link or ID").count()
     assert page.evaluate("commands") == ["status"]
     frame.click("#close")
     fits(frame)
@@ -277,13 +295,13 @@ def embedded(page):
     assert frame.get_by_role("button", name="Edit subscription").count()
     frame.get_by_role("button", name="Edit subscription").click()
     frame.get_by_role("tab", name="Filters").click()
-    frame.get_by_label("Include keywords").fill("keep this draft")
+    frame.get_by_role("textbox",name="Include keywords",exact=True).fill("keep this draft")
     frame.get_by_role("tab", name="Advanced").click()
     frame.get_by_role("tab", name="Advanced").press("Home")
     assert frame.get_by_role("tab", name="General", selected=True).count() == 1
     assert "customer-feedback" in frame.get_by_role("tabpanel").inner_text()
     frame.get_by_role("tab", name="Filters").click()
-    assert frame.get_by_label("Include keywords").input_value() == "keep this draft"
+    assert frame.get_by_role("textbox",name="Include keywords",exact=True).input_value() == "keep this draft"
     frame.get_by_role("button", name="Cancel").click()
     assert "apply" not in page.evaluate("commands")
     page.evaluate("""() => {
@@ -327,6 +345,8 @@ def sidebar(page):
             hosts:[{prefix:"",name:"Codex",automatic:true,discovery:true}]});
           if (input.op==="source") Object.assign(data,{guild:"3",channel:"4"});
           if (input.op==="preview") Object.assign(data,{spec:input.spec,status:"preview"});
+          if (input.op==="preview" && input.spec.conversation==="reader:sample")
+            Object.assign(data,{status:"error",reason:"invalid_or_unsupported_target"});
           if (input.op==="apply") data.status="approved";
           result = {structuredContent:data};
         }
@@ -417,18 +437,21 @@ def sidebar(page):
     frame.get_by_role("button", name="View settings").click()
     frame.get_by_role("button", name="New subscription").click()
     frame.evaluate("finishSettings()")
-    frame.get_by_role("button", name="Browse Discord").click()
-    server = frame.get_by_label("Or choose a server")
+    frame.get_by_role("button", name="Choose server and channel").click()
+    server = frame.get_by_role("combobox", name="Server")
     channel = frame.get_by_label("Channel or public thread")
     server.select_option("3")
     channel.select_option("4")
-    frame.get_by_role("button", name="Browse Discord").click()
+    frame.get_by_role("button", name="Choose server and channel").click()
     assert server.input_value() == "3" and channel.input_value() == "4"
     frame.evaluate("window.servers=[]")
-    frame.get_by_role("button", name="Browse Discord").click()
+    frame.get_by_role("button", name="Choose server and channel").click()
     assert not channel.input_value() and channel.is_disabled()
     frame.get_by_label("Discord link").fill("https://discord.com/channels/3/4")
-    frame.get_by_label("Or paste a conversation").fill("codex://threads/target")
+    frame.get_by_label("Conversation link or ID").fill("reader:sample")
+    frame.click("text=Preview")
+    frame.locator("#error").filter(has_text="supported by this host").wait_for()
+    frame.get_by_label("Conversation link or ID").fill("codex://threads/target")
     frame.click("text=Preview")
     frame.click("text=Save and start")
     frame.wait_for_selector("dialog", state="hidden")

@@ -31,6 +31,7 @@ button, summary { font-weight: 500; cursor: pointer }
 button { border-radius: 999px; padding: 7px 16px }
 button:hover { background: var(--soft) }
 button:disabled { cursor: wait; opacity: .6 }
+.rule button:disabled { cursor: default }
 :focus-visible { outline: 2px solid currentColor; outline-offset: 3px }
 .primary { background: var(--ink); color: var(--page); border-color: transparent; font-weight: 600 }
 .primary:hover { background: light-dark(#383838, #ddd) }
@@ -141,7 +142,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .subscription.review { grid-template-rows: minmax(0, 1fr) auto }
 .review-summary { overflow: auto; overscroll-behavior: contain; align-content: start; padding-bottom: 16px }
 .review-summary pre { max-height: none; overflow: visible }
-.editor-tabs { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--soft); padding: 4px; border-radius: 12px }
+.editor-tabs { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--soft); padding: 4px; border-radius: 12px }
 .editor-tabs button { padding: 7px 4px; color: var(--muted); background: transparent; border: none; border-radius: 9px }
 .editor-tabs button:hover { color: var(--ink) }
 .editor-tabs [aria-selected="true"] { color: var(--ink); background: var(--page); box-shadow: 0 1px 4px #0002; font-weight: 600 }
@@ -154,19 +155,38 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .editor-section h3 { font-size: 15px }
 .editor-section > h3:not(:first-child) { margin-top: 6px; padding-top: 18px; border-top: 1px solid var(--line) }
 .section-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px }
-.section-title button { font-size: 13px }
+.section-title button { font-size: 13px; padding: 6px 12px }
 .field-grid { display: grid; align-items: end; gap: 10px 16px }
 .field-grid + .field-grid { border-top: 1px solid var(--line); padding-top: 16px }
 .route { display: grid; gap: 5px; padding: 16px; border-radius: 14px; background: var(--soft) }
 .editor-actions { border-top: 1px solid var(--line); padding-top: 16px }
 #sheet:has(.subscription) #error { max-height: 16svh; overflow: auto }
+.entries { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end }
+.entries > button { border-radius: 10px; font-size: 13px; padding: 10px }
+.entries textarea { resize: none; min-height: 42px }
+.tokens { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px }
+.tokens:empty { display: none }
+.token { display: inline-flex; align-items: center; max-width: 100%; font-size: 13px; background: var(--soft); border-radius: 8px; padding-left: 9px }
+.token span { white-space: pre-wrap; overflow-wrap: anywhere }
+.token button { background: transparent; color: var(--muted); border: 0; padding: 2px 8px; font-size: 16px }
+.token button:hover { color: var(--warn) }
+.checks { margin: 0; border: 0; padding: 0; display: flex; gap: 6px 14px; flex-wrap: wrap }
+.checks legend { font-weight: 500; margin-bottom: 6px; padding: 0 }
+.filter-grid { align-items: start; gap: 18px }
+.rule { border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px }
+.rule[open] > summary { margin-bottom: 12px }
+.rule .actions { margin-top: 10px }
+.rule .danger { margin-left: auto }
+.rule .filter-grid { margin-block: 12px }
+[aria-invalid=true] { border-color: var(--warn) }
 @media (min-width: 550px) {
   .editor-section, .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .editor-section :is(.wide, h3, small, .field-grid, .route, .section-title),
+  .field-grid > label:has(+ label):first-of-type[hidden] + label,
   .field-grid > label:has(+ label[hidden]) { grid-column: 1 / -1 }
 }
-@media (max-width: 400px) {
-  .editor-tabs { grid-template-columns: repeat(2, 1fr) }
+@media (max-width: 500px) {
+  .editor-tabs { grid-template-columns: repeat(3, 1fr) }
   .editor-tabs button { padding: 5px 2px; font-size: 13px }
 }
 @media (max-height: 480px) {
