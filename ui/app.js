@@ -48,6 +48,7 @@ function show(title, ...children) {
   el("body").replaceChildren(...children);
   el("error").hidden = true;
   if (!sheet.open) sheet.showModal();
+  el("close").focus({preventScroll:true});
   sheet.scrollTop = 0;
 }
 
@@ -90,14 +91,16 @@ async function chooseBot() {
   const wasOpen = sheet.open;
   const { profiles } = bridge.global ? await request("manage", {action:"profiles"}) : await request("profiles");
   if (presentation !== generation || sheet.open !== wasOpen) return;
-  const choices = profiles.map(profile => button(profile.name + " · " + profile.id, async () => {
+  const choices = profiles.map(profile => button(profile.name + " · " + profile.id +
+    (profile.id === snapshot?.bot_id ? " (current)" : ""), async () => {
     if (bridge.global) await request("manage", {action:"select_bot", bot_id:profile.id});
     else await request("select_bot", {bot_id:profile.id});
     selected = undefined;
     sheet.close();
     await refresh();
   }));
-  show("Choose a saved bot", ...(choices.length ? choices : [node("p","No other saved bots found.")]));
+  show("Choose a saved bot", node("p", bridge.global ? "This choice applies only to this sidebar view." :
+    "This choice applies only to this window."), ...(choices.length ? choices : [node("p","No saved bots found.")]));
 }
 
 function settings() {
@@ -113,13 +116,14 @@ function settings() {
   }
   if (active) return;
   const label = snapshot.temporary ? "Disconnect session" : "Forget connection";
-  el("body").append(button(label, () => show(label,
-    node("p", snapshot.temporary ? "Discard all session data?" : "Remove the saved credentials for " + snapshot.bot + " (" + snapshot.bot_id + ") from this computer?"),
-    button(label, async () => {
+  el("body").append(button(label, () => confirmChange(label,
+    snapshot.temporary ? "Discard all session data?" : "Forget " + snapshot.bot + " (" + snapshot.bot_id +
+      ") on this computer? Encrypted subscriptions stay here. You can revoke authorization in Discord separately.",
+    async () => {
       await request("forget");
       sheet.close();
       await refresh();
-    }, "danger")), "danger"));
+    }), "danger"));
 }
 
 const modes = { batch: "Batch", immediate: "Immediate", on_demand: "On demand" };
@@ -144,8 +148,22 @@ async function change(op, sub, fields) {
   await refresh();
 }
 
-function confirmChange(title, description, handler) {
-  show(title, node("p", description), button(title, handler, "danger"));
+function routeSummary(sub) {
+  const {spec} = sub;
+  const route = node("div", null, "route");
+  route.append(node("h3", "#" + (sub.source_name || spec.channel)),
+    node("small", "Server " + spec.guild + " · Channel " + spec.channel +
+      (spec.selection?.message ? " · Message " + spec.selection.message : "")),
+    node("div", "To " + spec.conversation, "address"));
+  return route;
+}
+
+function confirmChange(title, description, handler, context) {
+  const actions = node("div", null, "actions");
+  const cancel = button("Cancel", () => sheet.close());
+  actions.append(cancel, button(title, handler, "danger"));
+  show(title, ...(context ? [context] : []), node("p", description), actions);
+  cancel.focus();
 }
 
 async function inspect(sub, history) {
@@ -211,12 +229,47 @@ function subscriptionDetails({subscription: sub, pending, listener}) {
   }
 }
 
-function deliveryPanel({ subscription: sub, pending, owned_here, pending_range, host, listener }) {
-  const panel = node("section", null, "surface stack");
+function deliveryPanel(row) {
+  const { subscription: sub, pending, owned_here, pending_range, host, listener } = row;
+  const panel = node("section", null, "delivery stack");
+  panel.id = "delivery";
+  panel.setAttribute("aria-labelledby", "source-title");
   const delivery = sub.spec.config.delivery;
   const mode = delivery.mode === "batch" ? "Every " + delivery.interval_seconds + "s" : modes[delivery.mode];
-  panel.append(node("h2", sub.collection ? "Collection only" : "Delivery"),
-    node("div", (sub.collection ? "Delivery suspended" : mode) + " · " + pending + " pending"));
+  const header = node("div", null, "panel-title");
+  const title = node("h2", "#" + (sub.source_name || sub.spec.channel));
+  title.id = "source-title";
+  const details = button("Details", () => subscriptionDetails(row), "link");
+  details.setAttribute("aria-haspopup", "dialog");
+  header.append(title, details);
+  panel.append(header, node("div", "To " + sub.spec.conversation, "address"),
+    node("small", "Server " + sub.spec.guild +
+      (sub.spec.selection?.message ? " · Message " + sub.spec.selection.message : "")));
+  const stats = node("div", null, "delivery-stats");
+  stats.append(node("strong", sub.collection ? "Collecting only" : sub.state, sub.state),
+    node("span", sub.collection ? "Delivery suspended" : mode), node("span", pending + " pending"));
+  panel.append(stats);
+  const controls = node("div", null, "actions");
+  const active = sub.state === "listening";
+  if (host !== null && !sub.collection && !sub.in_flight && (active || !(pending && sub.reason))) {
+    const op = active ? "pause" : sub.state === "paused" ? "resume" : "start";
+    const label = active ? "Pause" : op === "start" ? "Start" : "Resume";
+    controls.append(button(label, () => {
+      if (!bridge.global || active) return change(op, sub);
+      show(label + " monitoring", routeSummary(sub), node("p", pending + " pending · " + mode),
+        node("p", deliveryConsent(delivery.mode)), button(label, () => change(op, sub), "primary"));
+    }, active ? "" : "primary"));
+  }
+  if (sub.state !== "stopped") controls.append(button("Stop", () => {
+    if (!pending) return change("stop", sub);
+    confirmChange("Stop", "Stop monitoring and keep " + pending +
+      " pending updates? Verify or clear them before restarting.", () => change("stop", sub), routeSummary(sub));
+  }));
+  if (controls.childElementCount) panel.append(controls);
+  if (sub.reason && sub.reason !== "stopped") panel.append(node("p", sub.reason === "backlog_full" ?
+    "The inbox is full. Monitoring has stopped. Review retained messages before restarting." :
+    sub.reason.replaceAll("_", " "), "blocked"));
+  if (row.capacity_warning) panel.append(node("p", "Inbox nearly full · " + pending + " pending", "blocked"));
   if (listener && listener !== "inactive") panel.append(node("small", "Listener · " + listener.replaceAll("_", " ")));
   if (sub.collection && !bridge.global) {
     panel.append(node("p", "Stops at " + new Date(sub.collection.until).toLocaleString()
@@ -259,21 +312,24 @@ function deliveryPanel({ subscription: sub, pending, owned_here, pending_range, 
   if (bridge.local && host !== null && !sub.collection && !sub.in_flight && (sub.state === "listening" || (sub.state === "stopped" && !pending))) {
     panel.append(button("Timed collection", () => collect(sub)));
   }
-  if (sub.state === "listening") return panel;
+  if ((active || sub.state === "paused") && !sub.in_flight) {
+    panel.append(node("small", "Stop monitoring to edit settings. Pausing keeps the current settings locked."));
+  }
+  if (active) return panel;
   if (sub.in_flight) {
     panel.append(node("p", "Check the destination before resolving this uncertain delivery."),
       ...(bridge.global ? [] : [node("pre", JSON.stringify(sub.in_flight, null, 2))]),
       button("Confirm delivered", () => confirmChange("Confirm delivered", "Mark this exact receipt delivered?",
-        () => change("resolve", sub, {receipt: sub.in_flight}))),
+        () => change("resolve", sub, {receipt: sub.in_flight}), routeSummary(sub))),
       button("Keep pending", () => confirmChange("Keep pending", "The next delivery could duplicate the earlier attempt.",
-        () => change("resolve", sub))));
+        () => change("resolve", sub), routeSummary(sub))));
     return panel;
   }
   if (pending && sub.reason) {
     panel.append(button("Verify retained messages", () => {
       const range = pending_range ? pending_range.map(value => new Date(value).toLocaleString()).join(" – ") : "";
       show("Verify retained messages", node("h3", "#" + (sub.source_name || sub.spec.channel) + " → " + sub.spec.conversation),
-        node("p", pending + " pending · " + range),
+        node("p", pending + " pending" + (range ? " · " + range : "")),
         node("p", "Recheck access and retained content before allowing a separate restart for this destination."),
         button("Verify and allow restart", () => change("recover", sub), "primary"));
     }));
@@ -284,87 +340,103 @@ function deliveryPanel({ subscription: sub, pending, owned_here, pending_range, 
     if (generation !== presentation) return;
     edit({...sub, spec});
   }));
-  panel.append(node("small", "Saved inboxes have no automatic expiry. Clearing local data leaves copies at the destination."),
-    button("Clear local data", () => confirmChange("Clear local data",
-      "Discard retained messages and pending work for this subscription?", () => change("clear", sub))),
+  const danger = node("div", null, "data-actions");
+  const impact = "Permanently delete the local inbox, including " + pending +
+    " pending updates. Copies in the destination stay there. ";
+  danger.append(button("Clear local data", () => confirmChange("Clear local data",
+    impact + "Keep this subscription?", () => change("clear", sub), routeSummary(sub)), "link"),
     button("Remove subscription", () => confirmChange("Remove subscription",
-      "Clear local data and remove this binding? A broader channel subscription may cover the source again.",
-      () => change("unsubscribe", sub)), "danger"));
+      impact + "Remove this subscription too? A broader channel subscription may cover this source again.",
+      () => change("unsubscribe", sub), routeSummary(sub)), "link danger"));
+  panel.append(danger);
   return panel;
 }
+
+const compact = matchMedia("(max-width: 720px)");
 
 function render(rows) {
   const list = el("list");
   const controls = document.createDocumentFragment();
   controls.append(button("New subscription", () => edit(), "primary"));
-  if (bridge.global) {
-    if (rows.some(row => row.subscription.state !== "stopped")) {
-      controls.append(button("Stop all", () => confirmChange("Stop all",
-        "Stop all subscriptions for " + snapshot.bot + "?", async () => {
-          try {
-            await request("manage", {action:"control", operation:"stop",
-              items:rows.map(row => reference(row.subscription))});
-          } finally {
-            sheet.close();
-            await refresh();
-          }
-        })));
-    }
+  const running = rows.filter(row => row.subscription.state !== "stopped");
+  if ((bridge.global || bridge.local) && running.length) {
+    controls.append(button("Stop all", () => {
+      const targets = node("div", null, "stop-targets stack");
+      for (const {subscription} of running) targets.append(routeSummary(subscription));
+      confirmChange("Stop all", "Stop monitoring for " + running.length +
+        (running.length === 1 ? " subscription" : " subscriptions") + " using " + snapshot.bot +
+        "? Pending work stays local and may require verification before restart.", async () => {
+        try {
+          const items = running.map(row => reference(row.subscription));
+          if (bridge.global) await request("manage", {action:"control", operation:"stop", items});
+          else for (const item of items) await request("stop", item);
+        } finally {
+          sheet.close();
+          await refresh();
+        }
+      }, targets);
+    }));
   }
   if (!rows.length) {
-    list.replaceChildren(node("p", "No subscriptions yet.", "surface empty"));
+    selected = undefined;
+    const empty = node("div", null, "empty");
+    empty.append(node("h2", "No subscriptions yet"), node("p", "Choose New subscription to connect a Discord channel to " +
+      (bridge.local || bridge.global ? "a conversation." : "this conversation.")));
+    list.replaceChildren(empty);
     el("controls").replaceChildren(controls);
     return;
   }
-  if (bridge.local && rows.some(row => row.subscription.state === "listening")) {
-    controls.append(button("Stop all", () => confirmChange("Stop all",
-      "Stop every listener for this bot, including other conversations?", async () => {
-        await request("stop_all");
-        sheet.close();
-        await refresh();
-      }), "danger"));
-  }
+
+  const previous = list.querySelector(".subscriptions");
   const current = rows.find(row => row.subscription.id === selected) || rows[0];
-  const items = node("div", null, "stack");
+  const items = node("div", null, "subscriptions");
+  items.setAttribute("role", "group");
+  items.setAttribute("aria-label", "Subscriptions");
+  const panel = deliveryPanel(current);
+  const focused = document.activeElement;
+  const focusId = focused?.closest(".choice")?.dataset.id;
+  const previousTop = previous?.scrollTop || 0;
+  let restore;
   for (const row of rows) {
-    const { subscription: sub, pending, capacity_warning } = row;
-    const spec = sub.spec;
-    const article = node("article", null, row === current ? "surface chosen" : "surface");
-    const top = node("div", null, "bar");
-    const label = button("#" + (sub.source_name || spec.channel), () => {
+    const {subscription: sub, pending} = row;
+    const {spec} = sub;
+    const article = node("article", null, row === current ? "chosen" : "");
+    const choice = node("button", null, "choice");
+    choice.type = "button";
+    choice.dataset.id = sub.id;
+    choice.setAttribute("aria-pressed", String(row === current));
+    choice.setAttribute("aria-controls", "delivery");
+    const heading = node("span", null, "panel-title");
+    heading.append(node("b", "#" + (sub.source_name || spec.channel)),
+      node("strong", sub.collection ? "Collecting only" : sub.state, sub.state));
+    choice.append(heading, node("span", "To " + spec.conversation, "address"),
+      node("small", modes[spec.config.delivery.mode] + " · " + pending + " pending" +
+        (spec.selection?.message ? " · Message " + spec.selection.message : "")));
+    choice.onclick = () => {
       presentation++;
       selected = sub.id;
       render(rows);
-      if (matchMedia("(max-width: 720px)").matches) el("list").lastChild.scrollIntoView();
-    }, "link source");
-    label.setAttribute("aria-pressed", String(row === current));
-    top.append(label, node("strong", sub.collection ? "Collecting only" : sub.state, sub.state));
-    article.append(top, node("small", "Server " + spec.guild + (spec.selection?.message ? " · Message " + spec.selection.message : "")),
-      node("div", "→ " + spec.conversation, "target"));
-    if (sub.reason && sub.reason !== "stopped") article.append(node("p", sub.reason.replaceAll("_", " "), "blocked"));
-    if (capacity_warning) article.append(node("p", "Inbox nearly full · " + pending + " pending", "blocked"));
-    const actions = node("div", null, "actions");
-    const active = sub.state === "listening";
-    if (row.host !== null && !sub.collection && !sub.in_flight && (active || !(pending && sub.reason))) {
-      const op = active ? "pause" : sub.state === "paused" ? "resume" : "start";
-      const title = active ? "Pause" : op === "start" ? "Start" : "Resume";
-      actions.append(button(title, () => {
-        if (!bridge.global || active) return change(op, sub);
-        show(title + " monitoring", node("h3", "#" + (sub.source_name || spec.channel) + " → " + spec.conversation),
-          node("p", deliveryConsent(spec.config.delivery.mode)), button(title, () => change(op, sub), "primary"));
-      }, active ? "" : "primary"));
-    }
-    if (sub.state !== "stopped") actions.append(button("Stop", () => change("stop", sub), "danger"));
-    const more = button("Details", () => subscriptionDetails(row), "link");
-    more.setAttribute("aria-haspopup", "dialog");
-    actions.append(more);
-    article.append(actions);
+      const chosen = list.querySelector(".chosen .choice");
+      chosen.focus({preventScroll:true});
+      if (compact.matches) chosen.scrollIntoView({block:"start"});
+    };
+    if (focusId === sub.id) restore = choice;
+    article.append(choice);
     items.append(article);
+    if (compact.matches && row === current) items.append(panel);
   }
-  const panel = deliveryPanel(current);
-  list.replaceChildren(items, panel);
+  const panelTop = selected === current.subscription.id ? el("delivery")?.scrollTop : 0;
+  selected = current.subscription.id;
+  list.replaceChildren(items, ...(compact.matches ? [] : [panel]));
   el("controls").replaceChildren(controls);
+  items.scrollTop = previousTop;
+  panel.scrollTop = panelTop || 0;
+  restore?.focus({preventScroll:true});
 }
+
+compact.addEventListener("change", () => {
+  if (snapshot?.subscriptions) render(snapshot.subscriptions);
+});
 
 async function refresh() {
   if (refreshing) {
@@ -394,8 +466,9 @@ async function refresh() {
       noTarget ? "Select a conversation" : "Connect Discord";
     el("setupHint").textContent = locked
       ? "Restore access to the saved credentials or use a temporary local session. Existing settings stay on this PC."
-      : noTarget ? "Open the panel from a conversation with a trusted host identity, or manage subscriptions on your computer." : defaultHint;
-    el("connectLabel").textContent = bridge.local ? (locked ? "Use a temporary session" : "Connect bot") : "Open locally";
+      : noTarget ? "Open the panel from a conversation with a trusted host identity, or manage subscriptions on your computer." :
+        bridge.local ? defaultHint : "Enter the bot token in the local window, authorize in Discord, then return here.";
+    el("connectLabel").textContent = bridge.local ? (locked ? "Use a temporary session" : "Connect bot") : "Connect bot locally";
     el("setup").querySelector("details").hidden = locked || noTarget;
     el("removeInvalid").hidden = !invalid || !bridge.local;
     el("savedBots").hidden = ready || !bridge.local || !data.saved_bots;
@@ -419,6 +492,7 @@ async function refresh() {
     el("privacy").hidden = ready || noTarget;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
+    el("overview").querySelector("h1").textContent = bridge.global || bridge.local ? "Subscriptions" : "This conversation";
     el("account").hidden = bridge.global ? noTarget || locked : !ready || !bridge.local;
     el("account").textContent = bridge.global ? "Choose bot" : "Settings";
     el("connection").dataset.state = ready ? data.connection || "configured" : "offline";

@@ -44,7 +44,7 @@ header, .bar { justify-content: space-between }
 header { padding: 23px clamp(18px, 3vw, 36px) }
 .brand { font-size: 19px; gap: 9px; letter-spacing: -.045em }
 .brand svg { width: 28px; height: 28px }
-#connection::before, article strong::before {
+#connection::before, strong::before {
   content: ""; display: inline-block; vertical-align: 2px;
   margin-right: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
 }
@@ -88,19 +88,25 @@ pre { padding: 14px; background: var(--soft); border-radius: 10px; max-height: 4
 .bar { margin-bottom: 20px }
 #body, #list, .stack, form { display: grid; gap: 16px }
 #list { align-items: start }
-#list:has(article) { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 28px }
-#list > .stack:first-child { gap: 6px }
-.surface { padding: 18px; border-radius: 16px }
-#list > section { border: 1px solid var(--line); padding: 22px }
+#list:has(article) { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 24px }
 .empty { text-align: center; padding: 14vh 0 }
-article { border: 1px solid var(--line) }
-article .bar { margin-bottom: 4px }
-article .actions { margin-top: 16px }
-article .actions .link { margin-left: auto; color: var(--muted) }
-.target { margin: 6px 0 }
-.source { font-size: 16px; font-weight: 600; text-align: left; overflow-wrap: anywhere }
-.chosen { background: var(--soft); border-color: transparent }
-.chosen button:not(.primary, .link):hover { background: var(--hover) }
+.empty h2 { margin-bottom: 8px }
+.subscriptions, .delivery { max-height: max(330px, calc(100svh - 240px)); overflow-y: auto }
+.subscriptions { display: grid; gap: 8px; padding: 4px; margin: -4px }
+.choice { display: grid; gap: 8px; text-align: left; width: 100%; padding: 16px; border-radius: 14px; font-weight: 400 }
+.choice b { font-size: 16px; font-weight: 600 }
+.choice .address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted) }
+.choice[aria-pressed=true] { background: var(--soft); border-color: var(--ink); box-shadow: inset 3px 0 var(--ink) }
+.panel-title { display: flex; justify-content: space-between; align-items: center; gap: 12px }
+.panel-title strong { flex: none }
+.address { font-size: 13px; overflow-wrap: anywhere }
+.delivery { border: 1px solid var(--line); border-radius: 16px; padding: 22px; gap: 12px }
+.delivery .address { user-select: text }
+.delivery .link { min-height: 32px; font-size: 13px }
+.delivery-stats, .data-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 14px }
+.delivery-stats { margin-top: 4px }
+.data-actions { justify-content: space-between; margin-top: 4px; padding-top: 8px }
+.stop-targets { max-height: 38svh; overflow: auto }
 strong { text-transform: capitalize; font-size: 13px; font-weight: 500 }
 .foot { text-align: center; margin-top: 28px }
 #notice { margin: 0 auto 16px; padding: 12px 18px; background: var(--soft); border-radius: 12px }
@@ -169,7 +175,10 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   .editor-actions { padding-top: 8px }
 }
 @media (max-width: 720px) {
-  #list:has(article) { grid-template-columns: minmax(0, 1fr); gap: 16px }
+  #list:has(article) { grid-template-columns: minmax(0, 1fr) }
+  .subscriptions, .delivery { max-height: none; overflow: visible }
+  .choice { scroll-margin-top: 12px }
+  .delivery { padding: 16px; margin-bottom: 8px }
 }
 @media (max-width: 460px) {
   .detail-fields { grid-template-columns: 1fr; gap: 3px }
@@ -179,7 +188,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   .brand { font-size: 17px; gap: 6px }
   .brand svg { width: 23px; height: 23px }
   #connection, footer { font-size: 12px }
-  .surface, #list > section { padding: 15px }
+  .choice { padding: 14px }
   button { padding-inline: 12px }
   #setupHint { font-size: 15px }
   #connect { font-size: 14px }

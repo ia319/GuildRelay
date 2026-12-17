@@ -201,6 +201,7 @@ def local(page):
     assert not page.get_by_role("button", name="Read pending").count()
     fits(page)
     page.get_by_role("button", name="Stop", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Stop", exact=True).click()
     assert page.evaluate("calls.find(v=>v.op==='stop')") == {"op": "stop", "id": "a", "version": 8}
     page.evaluate("""() => {
       response = structuredClone(response);
@@ -320,7 +321,9 @@ def sidebar(page):
             id:"saved",version:3,mode:"batch",interval_seconds:60,pending:1};
           const data = {status:"ok"};
           const paused = {...row, id:"second", source_name:"Posts", destination:"other", state:"paused"};
-          if (input.op==="status") Object.assign(data,{bot:"Sample", subscriptions:[row,paused],
+          if (input.op==="status") Object.assign(data,{bot:"Sample", subscriptions:[row,paused,
+            ...Array.from({length:window.extra || 0},(_,i) => ({...row,id:"row"+i,source_name:"Project-"+i,
+              destination:"conversation-"+i,interval_seconds:100+i}))],
             hosts:[{prefix:"",name:"Codex",automatic:true,discovery:true}]});
           if (input.op==="source") Object.assign(data,{guild:"3",channel:"4"});
           if (input.op==="preview") Object.assign(data,{spec:input.spec,status:"preview"});
@@ -360,7 +363,8 @@ def sidebar(page):
     assert frame.locator("article").count() == 2
     assert "Last delivery" in frame.inner_text("#list")
     for index, destination in [(0, "dest"), (1, "other"), (0, "dest")]:
-        frame.locator("article").nth(index).get_by_role("button", name="Details").click()
+        frame.locator("article").nth(index).get_by_role("button").click()
+        frame.get_by_role("button", name="Details").click()
         dialog = frame.get_by_role("dialog", name="Subscription details")
         assert dialog.is_visible()
         assert dialog.get_by_text(destination, exact=True).is_visible()
@@ -369,16 +373,33 @@ def sidebar(page):
         frame.click("#close")
     assert frame.locator("article").first.get_by_role("button", name="#Updates", pressed=True).count() == 1
     for title in ("Start", "Resume", "Clear local data", "Remove subscription"):
+        frame.locator("article").nth(1 if title == "Resume" else 0).get_by_role("button").click()
         frame.get_by_role("button", name=title, exact=True).click()
         frame.locator("dialog").get_by_role("button", name=title, exact=True).wait_for()
+        assert ("other" if title == "Resume" else "dest") in frame.locator("dialog").inner_text()
         frame.click("#close")
     assert all(c["arguments"]["op"] == "status" for c in page.evaluate("calls"))
     frame.get_by_role("button", name="Stop all").click()
     frame.locator("dialog").get_by_role("button", name="Stop all").click()
     frame.wait_for_selector("dialog", state="hidden")
     batch = next(c["arguments"] for c in page.evaluate("calls") if c["arguments"].get("action") == "control")
-    assert batch["items"] == [{"id": "saved", "version": 3}, {"id": "second", "version": 3}]
+    assert batch["items"] == [{"id": "second", "version": 3}]
     assert "all" not in batch
+    page.evaluate("window.extra=10")
+    frame.evaluate("refresh()")
+    frame.get_by_role("button", name="#Project-8").click()
+    panel = frame.locator("#delivery")
+    assert panel.count() == 1 and "conversation-8" in panel.inner_text()
+    assert "Every 108s" in panel.inner_text()
+    assert panel.evaluate("""element => matchMedia('(max-width:720px)').matches
+      ? element.previousElementSibling.matches('.chosen')
+      : element.getBoundingClientRect().top >= 0 && element.getBoundingClientRect().top < innerHeight""")
+    frame.get_by_role("button", name="Remove subscription").click()
+    assert "conversation-8" in frame.locator("dialog").inner_text()
+    frame.get_by_role("button", name="Cancel").click()
+    page.evaluate("window.extra=0")
+    frame.evaluate("refresh()")
+    assert "To dest" in panel.inner_text()
     fits(frame)
     frame.evaluate("""() => {
       const send = bridge.send.bind(bridge);
