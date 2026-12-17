@@ -148,7 +148,9 @@ manager_page, = call_server([{"id": 2, "method": "resources/read",
                               "params": {"uri": manager["_meta"]["ui"]["resourceUri"]}}], env)
 for view, page in [("global", manager_page), ("thread", panel)]:
     bundle = page["contents"][0]["text"]
-    assert f'global: "{view}"' in bundle and "function edit(sub)" in bundle
+    assert f'global: "{view}"' in bundle
+    for script in ("conditions.js", "review.js", "editor.js", "app.js"):
+        assert (root.parent / "ui" / script).read_text(encoding="utf-8") in bundle, script
     assert "window.ipc" not in bundle and 'type="password"' not in bundle
 scheme, icon = panel_tool["icons"][0]["src"].split(",", 1)
 assert scheme == "data:image/svg+xml;base64"

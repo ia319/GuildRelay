@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "guild-relay"
-version = "0.1.1-test.8"
+version = "0.1.1-test.9"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.22.1",
