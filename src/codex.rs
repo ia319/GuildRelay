@@ -40,8 +40,56 @@ pub(crate) fn panel_tool() -> Value {
     tool
 }
 
-/// The global entry accepts an empty launch or an embedded command. Tool
-/// visibility controls discovery. Management still requires a host decision.
+/// A global app opens with empty arguments on its own host thread. The
+/// app-only tool must never turn an ordinary model call into a page launch.
+#[derive(Default)]
+pub(crate) struct Sidebar {
+    codex: bool,
+    launched: std::collections::HashSet<String>,
+}
+
+impl Sidebar {
+    pub fn initialize(&mut self, params: &Value) {
+        self.launched.clear();
+        self.codex = params["clientInfo"]["name"] == "codex-mcp-client"
+            && std::env::var_os("GUILD_RELAY_READER").is_none();
+    }
+
+    /// Codex enforces app-only visibility. Reject model turn metadata even
+    /// after a launch, and never infer a launch from a page-supplied ID.
+    pub fn request(&mut self, params: &mut Value) -> Result<Option<(String, u128)>, &'static str> {
+        let meta = &params["_meta"];
+        if !self.codex
+            || ["callId", "sessionId", "x-codex-turn-metadata"]
+                .iter()
+                .any(|key| meta.get(*key).is_some())
+        {
+            return Err("sidebar_unavailable");
+        }
+        let thread = request_thread(params)
+            .ok_or("missing_host_identity")?
+            .to_owned();
+        let args = &mut params["arguments"];
+        if args.is_null() || *args == json!({}) {
+            self.launched.insert(thread);
+            return Ok(None);
+        }
+        if !self.launched.contains(&thread) {
+            return Err("sidebar_not_open");
+        }
+        let view = args
+            .as_object_mut()
+            .and_then(|a| a.remove("view_id"))
+            .and_then(|v| {
+                v.as_str()
+                    .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .and_then(|s| u128::from_str_radix(s, 16).ok())
+            })
+            .ok_or("missing_view_identity")?;
+        Ok(Some((thread, view)))
+    }
+}
+
 pub(crate) fn manager_tool(mut schema: Value) -> Value {
     let mut tool = crate::panel::tool();
     tool["name"] = json!("guild_relay_manager");

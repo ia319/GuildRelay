@@ -62,6 +62,20 @@ def check_installed_plugin(codex, base, env, source):
             "arguments": {"op": "preview", "link": "https://discord.com/channels/1/2"},
         })["structuredContent"]
         assert again["spec"]["conversation"] == threads[0]
+        # A global launch permits only the app tool on this host thread.
+        def sidebar(identifier, thread, arguments):
+            return request(identifier, "mcpServer/tool/call", {
+                "threadId": thread, "server": "guild-relay", "tool": "guild_relay_manager",
+                "arguments": arguments,
+            })["structuredContent"]
+
+        assert sidebar(9, threads[0], {})["view"] == "embedded"
+        args = {"view_id": "a" * 32, "op": "preview", "link": "https://discord.com/channels/1/2",
+                "destination": threads[1]}
+        assert sidebar(10, threads[0], args)["spec"]["conversation"] == threads[1]
+        assert sidebar(11, threads[1], args)["reason"] == "sidebar_not_open"
+        assert sidebar(12, threads[0], {"view_id": "a" * 32, "op": "manage",
+                                        "action": "authorize"})["status"] == "error"
     assert detail["mcpServers"] == ["guild-relay"], detail["mcpServers"]
     relay = next(server for server in servers if server["name"] == "guild-relay")
     assert {"guild_relay", "guild_relay_panel"} <= relay["tools"].keys()

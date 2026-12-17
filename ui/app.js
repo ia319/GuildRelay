@@ -52,6 +52,9 @@ function show(title, ...children) {
 
 async function request(op, fields = {}) {
   const response = await bridge.send({ op, ...fields });
+  if (bridge.global && ["sidebar_not_open", "sidebar_unavailable", "missing_host_identity"].includes(response.reason)) {
+    throw new Error("Reopen GuildRelay from the Codex sidebar to reconnect this view.");
+  }
   if (!bridge.local && (response.status === "cancelled" || response.status === "expired")) {
     throw new Error("Approval " + response.status + ". No changes made.");
   }
@@ -70,11 +73,6 @@ async function request(op, fields = {}) {
 
 async function connect() {
   sheet.close();
-  if (bridge.global && snapshot?.management === false) {
-    await request("manage", {action:"authorize"});
-    await refresh();
-    return;
-  }
   if (!bridge.local) {
     const result = await request("open_local");
     notice(result.window === "already_open" ? "Check the existing local window." : "Continue in the local window.");
@@ -276,21 +274,18 @@ function render(rows) {
   controls.replaceChildren();
   controls.append(button("New subscription", () => edit(), "primary"));
   if (bridge.global) {
-    if (rows.some(row => row.subscription.state === "listening")) {
+    if (rows.some(row => row.subscription.state !== "stopped")) {
       controls.append(button("Stop all", () => confirmChange("Stop all",
         "Stop all subscriptions for " + snapshot.bot + "?", async () => {
           try {
-            await request("manage", {action:"control", operation:"stop", all:true});
+            await request("manage", {action:"control", operation:"stop",
+              items:rows.map(row => reference(row.subscription))});
           } finally {
             sheet.close();
             await refresh();
           }
         })));
     }
-    controls.append(button("End access", async () => {
-      await request("manage", {action:"revoke"});
-      await refresh();
-    }, "link"));
   }
   list.replaceChildren();
   if (!rows.length) {
@@ -327,8 +322,12 @@ function render(rows) {
     const active = sub.state === "listening";
     if (row.host !== null && !sub.collection && !sub.in_flight && (active || !(pending && sub.reason))) {
       const op = active ? "pause" : sub.state === "paused" ? "resume" : "start";
-      actions.append(button(active ? "Pause" : op === "start" ? "Start" : "Resume",
-        () => change(op, sub), active ? "" : "primary"));
+      const title = active ? "Pause" : op === "start" ? "Start" : "Resume";
+      actions.append(button(title, () => {
+        if (!bridge.global || active) return change(op, sub);
+        show(title + " monitoring", node("h3", "#" + (sub.source_name || spec.channel) + " → " + spec.conversation),
+          node("p", deliveryConsent(spec.config.delivery.mode)), button(title, () => change(op, sub), "primary"));
+      }, active ? "" : "primary"));
     }
     if (sub.state !== "stopped") actions.append(button("Stop", () => change("stop", sub), "danger"));
     const more = button("Details", () => label.click(), "link");
@@ -348,18 +347,18 @@ async function refresh() {
   refreshing = request("status");
   try {
     const data = await refreshing;
-    if (bridge.global && data.management === true) {
+    if (!snapshot && !sheet.open) notice("");
+    if (bridge.global && data.subscriptions) {
       // The management list omits original settings and content. Load them
       // only when the user explicitly inspects a selected subscription.
       data.subscriptions = data.subscriptions.map(row => ({
         listener:row.listener, pending:row.pending, subscription:{
           ...row, in_flight:row.uncertain, collection:row.collecting,
-          spec:{guild:row.guild,channel:row.channel,conversation:row.destination,
+          spec:{guild:row.guild,channel:row.channel,conversation:row.destination,selection:{message:row.message},
             config:{delivery:{mode:row.mode,interval_seconds:row.interval_seconds}}}
         }
       }));
     }
-    const gated = bridge.global && data.management === false;
     const ready = Boolean(data.subscriptions);
     const locked = data.reason === "credential_store_unavailable";
     const invalid = data.reason === "invalid_saved_connection";
@@ -385,25 +384,18 @@ async function refresh() {
       el("setupHint").textContent = "Remove the invalid credential locally before saving a new connection. Encrypted subscriptions stay on this PC.";
       if (bridge.local) el("connectLabel").textContent = "Use a temporary session";
     }
-    if (gated) {
-      el("setupTitle").textContent = "Manage subscriptions";
-      el("setupHint").textContent = "Review subscriptions across conversations for " + data.bot +
-        ". Approve 15 minutes of management access in Codex.";
-      el("connectLabel").textContent = "Request access";
-      el("setup").querySelector("details").hidden = true;
-    }
-    if (bridge.global && !ready && snapshot?.management) {
+    if (bridge.global && !ready && snapshot?.subscriptions) {
       presentation++;
       if (sheet.open) sheet.close();
     }
     el("setup").hidden = ready;
-    el("privacy").hidden = ready || noTarget || gated;
+    el("privacy").hidden = ready || noTarget;
     el("lifetime").hidden = !ready;
     el("overview").hidden = !ready;
     el("account").hidden = bridge.global ? noTarget || locked : !ready || !bridge.local;
     el("account").textContent = bridge.global ? "Choose bot" : "Settings";
-    el("connection").dataset.state = ready ? data.connection : "offline";
-    el("connection").textContent = gated || (bridge.global && ready) ? data.bot :
+    el("connection").dataset.state = ready ? data.connection || "configured" : "offline";
+    el("connection").textContent = bridge.global && ready ? data.bot :
       ready ? data.bot + " · " + data.connection :
       noTarget ? "No conversation selected" : locked ? "Access unavailable" : "Disconnected";
     el("lifetime").textContent = ready ? (bridge.local ? "Closing this window stops listeners started here."

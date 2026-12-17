@@ -397,7 +397,7 @@ mod tests {
             .execute(&mut rt, &requester, &mut grants)
             .unwrap();
         assert!(grants[0].matches(&rt, &requester));
-        assert!(!grants[0].matches(&rt, &Caller::Sidebar(Some("shared".into()), 1)));
+        assert!(!grants[0].matches(&rt, &Caller::Sidebar("shared".into(), 1)));
         grants[0].until = Instant::now();
         assert!(!grants[0].matches(&rt, &requester));
         let (pause, _) = Command::prepare(

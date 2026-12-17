@@ -39,16 +39,19 @@ pub(super) struct Approval {
     pub call: Value,
     pub id: String,
     pub expires: Instant,
+    pub request: Prepared,
+}
+
+pub(super) struct Prepared {
     requester: super::Caller,
     account: Option<(Id, Id)>,
     start: bool,
     intent: Intent,
 }
 
-impl Approval {
+impl Prepared {
     pub fn prepare(
         rt: Option<&Runtime>,
-        call: &Value,
         requester: &super::Caller,
         mut args: Value,
     ) -> Result<(Self, String)> {
@@ -111,7 +114,7 @@ impl Approval {
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or(false);
-            let spec = super::proposed_subscription(args, caller)?;
+            let spec = super::proposed_subscription(args, requester)?;
             let details = serde_json::to_string(&spec)?;
             if details.len() > 65536 {
                 return Err(Error::Invalid);
@@ -139,27 +142,37 @@ impl Approval {
         } else {
             return Err(Error::Invalid);
         };
-        let action = match &intent {
+        Ok((
+            Self {
+                requester: requester.clone(),
+                account: rt.map(|r| (r.account.bot, r.account.user)),
+                start,
+                intent,
+            },
+            description,
+        ))
+    }
+
+    pub fn into_approval(self, call: &Value, description: String) -> Result<(Approval, String)> {
+        let super::Caller::Agent(Some(caller)) = &self.requester else {
+            return Err(Error::Denied);
+        };
+        let action = match &self.intent {
             Intent::Manage(_) | Intent::Select(_) | Intent::Profiles => "Subscription management",
-            _ if start => "Save and start monitoring now",
+            _ if self.start => "Save and start monitoring now",
             _ => "Save stopped",
         };
-        let surface = if matches!(requester, super::Caller::Sidebar(..)) {
-            "sidebar"
-        } else {
-            "conversation"
-        };
-        let context = rt.map_or_else(
+        let context = self.account.map_or_else(
             || "Saved connections".to_owned(),
-            |r| format!("Bot {} · user {}", r.account.bot, r.account.user),
+            |(bot, user)| format!("Bot {bot} · user {user}"),
         );
         let mut prompt = format!(
-            "GuildRelay · {action} ({surface})\n{context} · requester {}\n{description}",
+            "GuildRelay · {action} (conversation)\n{context} · requester {}\n{description}",
             json!(caller)
         );
-        if matches!(intent, Intent::Create { .. } | Intent::Delivery { .. })
+        if matches!(self.intent, Intent::Create { .. } | Intent::Delivery { .. })
             || matches!(
-                &intent,
+                &self.intent,
                 Intent::Manage(
                     Command::Edit { .. }
                         | Command::Control {
@@ -177,13 +190,10 @@ impl Approval {
             u128::from_ne_bytes(access::random_key()?[..16].try_into().unwrap())
         );
         Ok((
-            Self {
+            Approval {
                 call: call.clone(),
                 id,
-                requester: requester.clone(),
-                account: rt.map(|r| (r.account.bot, r.account.user)),
-                start,
-                intent,
+                request: self,
                 expires: Instant::now() + Duration::from_secs(300),
             },
             prompt,
@@ -199,15 +209,12 @@ impl Approval {
 
     /// Consume the request before any write. A failed start leaves the approved
     /// binding stopped and cannot replay consent against a different version.
-    pub fn approve(
+    pub fn execute(
         self,
         default: Option<&mut Runtime>,
         grants: &mut Vec<Access>,
         selected: &mut std::collections::HashMap<super::Caller, Runtime>,
     ) -> Result<Value> {
-        if self.expires <= Instant::now() {
-            return Err(Error::Denied);
-        }
         let caller = self.requester.scope()?.ok_or(Error::Denied)?;
         // Selecting a saved profile replaces only an explicit override. A shared
         // default can keep monitoring while another caller chooses a different bot.
@@ -279,7 +286,8 @@ impl Approval {
         }
         result["state"] = json!(saved.state);
         // An explicit one-operation grant never grants the requester read access.
-        if saved.spec.conversation == caller {
+        if saved.spec.conversation == caller || matches!(self.requester, super::Caller::Sidebar(..))
+        {
             result["id"] = json!(saved.id);
             result["version"] = json!(saved.version);
         }

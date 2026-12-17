@@ -73,8 +73,8 @@ const bridge = (() => {
       }
       const name = this.global ? "guild_relay_manager" : "guild_relay";
       const args = this.global ? {...input, view_id:viewId} : input;
-      const result = await rpc("tools/call", {name, arguments: args},
-        ["apply", "manage"].includes(input.op) ? 310000 : 60000);
+      const approval = !this.global && ["apply", "manage"].includes(input.op);
+      const result = await rpc("tools/call", {name, arguments: args}, approval ? 310000 : 60000);
       if (!result?.structuredContent) throw new Error("Missing GuildRelay response. Check the host connection.");
       return result.structuredContent;
     }

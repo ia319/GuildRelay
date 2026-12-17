@@ -274,7 +274,6 @@ def sidebar(page):
     page.set_content("<iframe style='width:100%;height:650px;border:0'></iframe>")
     page.evaluate("""() => {
       window.calls = [];
-      let access = false;
       window.addEventListener("message", event => {
         const {id,method,params} = event.data;
         if (!id) return;
@@ -284,11 +283,10 @@ def sidebar(page):
           calls.push(params);
           const row = {channel:"4",guild:"3",destination:"dest",source_name:"News",state:"stopped",
             id:"saved",version:3,mode:"batch",interval_seconds:60,pending:1};
-          if (input.action==="authorize") access=true;
-          if (input.action==="revoke") access=false;
           const data = {status:"ok"};
-          if (input.op==="status") Object.assign(data,{bot:"Sample", management:access},
-            access ? {subscriptions:[row],hosts:[{prefix:"",name:"Codex",automatic:true,discovery:true}]} : {});
+          const paused = {...row, id:"second", source_name:"Posts", destination:"other", state:"paused"};
+          if (input.op==="status") Object.assign(data,{bot:"Sample", subscriptions:[row,paused],
+            hosts:[{prefix:"",name:"Codex",automatic:true,discovery:true}]});
           if (input.op==="source") Object.assign(data,{guild:"3",channel:"4"});
           if (input.op==="preview") Object.assign(data,{spec:input.spec,status:"preview"});
           if (input.op==="apply") data.status="approved";
@@ -299,11 +297,22 @@ def sidebar(page):
     }""")
     frame = page.frames[1]
     frame.set_content(document("mcp-apps", "global"))
-    frame.wait_for_selector("text=Request access")
-    assert "No subscriptions yet" not in frame.inner_text("body")
-    frame.click("#connect")
     frame.wait_for_selector("text=#News")
+    assert frame.locator("article").count() == 2
+    assert "Request access" not in frame.inner_text("body")
+    assert "End access" not in frame.inner_text("body")
     assert not frame.get_by_role("button", name="Read pending").count()
+    for title in ("Start", "Resume", "Clear local data", "Remove subscription"):
+        frame.get_by_role("button", name=title, exact=True).click()
+        frame.locator("dialog").get_by_role("button", name=title, exact=True).wait_for()
+        frame.click("#close")
+    assert all(c["arguments"]["op"] == "status" for c in page.evaluate("calls"))
+    frame.get_by_role("button", name="Stop all").click()
+    frame.locator("dialog").get_by_role("button", name="Stop all").click()
+    frame.wait_for_selector("dialog", state="hidden")
+    batch = next(c["arguments"] for c in page.evaluate("calls") if c["arguments"].get("action") == "control")
+    assert batch["items"] == [{"id": "saved", "version": 3}, {"id": "second", "version": 3}]
+    assert "all" not in batch
     fits(frame)
     frame.evaluate("""() => {
       const send = bridge.send.bind(bridge);
@@ -344,9 +353,7 @@ def sidebar(page):
     assert saved["start"] and saved["spec"]["conversation"] == "codex://threads/target"
     assert saved["spec"]["config"]["delivery"]["mode"] == "batch"
     assert all(c["arguments"]["op"] not in {"open_local", "guilds", "read", "start"} for c in calls)
-    frame.click("text=End access")
-    frame.wait_for_selector("text=Request access")
-    assert not frame.locator("article").count()
+    assert not any(c["arguments"].get("action") in {"authorize", "revoke"} for c in calls)
     fits(frame)
 
 

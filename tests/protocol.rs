@@ -161,6 +161,43 @@ fn directory_queries_require_launcher_permission_and_strict_arguments() {
 }
 
 #[test]
+fn sidebar_discovery_respects_the_launcher_without_sharing_agent_access() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_guild-relay"));
+    cmd.arg("mcp")
+        .env_remove("GUILD_RELAY_READER")
+        .env_remove("GUILD_RELAY_DISCOVERY")
+        .env("GUILD_RELAY_BOT_ID", "invalid");
+    let messages = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex-mcp-client"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"guild_relay_manager",
+            "_meta":{"threadId":"page"},"arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guild_relay_manager",
+            "_meta":{"threadId":"page"},"arguments":{"op":"guilds","view_id":"a".repeat(32)}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"guild_relay",
+            "_meta":{"threadId":"page"},"arguments":{"op":"guilds"}}}),
+    ];
+    let results = exchange(&mut cmd, &messages);
+    assert_eq!(
+        results[2]["result"]["structuredContent"]["reason"],
+        "invalid_bot_id"
+    );
+    assert_eq!(
+        results[3]["result"]["structuredContent"]["reason"],
+        "discovery_disabled"
+    );
+    cmd.env("GUILD_RELAY_DISCOVERY", "0");
+    assert_eq!(
+        exchange(&mut cmd, &messages)[2]["result"]["structuredContent"]["reason"],
+        "discovery_disabled"
+    );
+    cmd.env("GUILD_RELAY_READER", "feed");
+    assert_eq!(
+        exchange(&mut cmd, &messages)[1]["result"]["structuredContent"]["reason"],
+        "sidebar_unavailable"
+    );
+}
+
+#[test]
 fn reader_launchers_cannot_fall_back_to_an_inherited_thread() {
     for (thread, reader, expected) in [
         ("analysis", Some("feed"), Some(("reader:feed", "on_demand"))),

@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub(crate) use crate::codex::{manager_tool, panel_tool};
+pub(crate) use crate::codex::{Sidebar, manager_tool, panel_tool};
 
 /// A conversation returned by the host. Only the ID can address a delivery.
 #[derive(Debug, Serialize, Deserialize)]

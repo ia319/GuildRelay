@@ -7,7 +7,7 @@ use crate::{
     relay::{Control, Error, Result, Spec, State},
     runtime::Runtime,
 };
-use approval::Approval;
+use approval::{Approval, Prepared};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -20,7 +20,7 @@ use std::{
 pub enum Caller {
     Local,
     Agent(Option<String>),
-    Sidebar(Option<String>, u128),
+    Sidebar(String, u128),
 }
 
 impl Caller {
@@ -31,11 +31,11 @@ impl Caller {
     fn scope(&self) -> Result<Option<&str>> {
         match self {
             Self::Local => Ok(None),
-            Self::Agent(Some(thread)) | Self::Sidebar(Some(thread), _) => {
+            Self::Agent(Some(thread)) | Self::Sidebar(thread, _) => {
                 Host::resolve(thread)?;
                 Ok(Some(thread))
             }
-            Self::Agent(None) | Self::Sidebar(None, _) => Err(Error::Denied),
+            Self::Agent(None) => Err(Error::Denied),
         }
     }
 }
@@ -103,9 +103,12 @@ fn dispatch_request(
         // An explicit launcher restriction wins over a temporary grant.
         let enabled = match std::env::var("GUILD_RELAY_DISCOVERY") {
             Ok(value) => value == "1",
-            Err(std::env::VarError::NotPresent) => runtime
-                .as_ref()
-                .is_some_and(|rt| grants.iter().any(|g| g.matches(rt, caller))),
+            Err(std::env::VarError::NotPresent) => {
+                matches!(caller, Caller::Sidebar(..))
+                    || runtime
+                        .as_ref()
+                        .is_some_and(|rt| grants.iter().any(|g| g.matches(rt, caller)))
+            }
             _ => false,
         };
         if !enabled {
@@ -371,6 +374,21 @@ fn reply(result: Result<Value>) -> Value {
     }
 }
 
+const SIDEBAR_ACTIONS: &[&str] = &[
+    "targets",
+    "profiles",
+    "select_bot",
+    "control",
+    "diagnose",
+    "details",
+    "edit",
+    "recover",
+    "retry",
+    "confirm",
+    "clear",
+    "remove",
+];
+
 fn tool() -> Value {
     let mut spec = schemars::schema_for!(Spec);
     let definitions = spec.remove("$defs");
@@ -414,7 +432,8 @@ fn tool_reply(id: &Value, mut value: Value) -> Value {
 
 /// Resolve the same offline proposal for preview and approval. Neither path
 /// may grant access just because the caller supplied a subscription ID.
-fn proposed_subscription(mut input: Value, caller: &str) -> Result<Spec> {
+fn proposed_subscription(mut input: Value, requester: &Caller) -> Result<Spec> {
+    let caller = requester.scope()?.ok_or(Error::Denied)?;
     let fields = input.as_object_mut().ok_or(Error::Invalid)?;
     fields.remove("op");
     let mut spec: Spec = if let Some(link) = fields.remove("link") {
@@ -449,6 +468,10 @@ fn proposed_subscription(mut input: Value, caller: &str) -> Result<Spec> {
         return Err(Error::Invalid);
     }
     spec.conversation = Host::destination(caller, &spec.conversation)?;
+    // The global app's temporary host thread is never a delivery destination.
+    if matches!(requester, Caller::Sidebar(..)) && spec.conversation == caller {
+        return Err(Error::Invalid);
+    }
     spec.validate()?;
     Ok(spec)
 }
@@ -457,6 +480,7 @@ fn proposed_subscription(mut input: Value, caller: &str) -> Result<Spec> {
 #[derive(Default)]
 pub struct McpSession {
     panel: crate::panel::Panel,
+    sidebar: hosts::Sidebar,
     batches: bool,
     forms: bool,
     explicit_form_mode: bool,
@@ -468,18 +492,21 @@ pub struct McpSession {
 }
 
 impl McpSession {
-    fn agent_call(&mut self, runtime: &mut Option<Runtime>, caller: &Caller, args: Value) -> Value {
+    fn scoped_call(
+        &mut self,
+        runtime: &mut Option<Runtime>,
+        caller: &Caller,
+        args: Value,
+    ) -> Value {
         let failure =
             |e: Error| json!({"schema_version":"1.0","status":"error","reason":e.to_string()});
         let target = caller.scope().ok().flatten();
         if args == json!({"op":"open_local"}) {
             return self.panel.open(true, target);
         }
-        if matches!(args["op"].as_str(), Some("apply" | "preview"))
-            && let Some(target) = target
-        {
+        if matches!(args["op"].as_str(), Some("apply" | "preview")) && target.is_some() {
             let preview = args["op"] == "preview";
-            return match proposed_subscription(args, target) {
+            return match proposed_subscription(args, caller) {
                 Ok(spec) if preview => json!({"status":"preview","schema_version":"1.0",
                     "spec":spec,"access_checked":false}),
                 Ok(_) => handoff("grant_required", "request_host_approval"),
@@ -501,9 +528,6 @@ impl McpSession {
                 Err(e) => failure(e),
             };
         }
-        if args["op"] == "status" && matches!(caller, Caller::Sidebar(..)) {
-            return reply(self.sidebar_status(runtime, caller));
-        }
         let before = runtime.as_ref().map(|rt| (rt.account.bot, rt.account.user));
         let result = dispatch_request(runtime, caller, args, &self.grants);
         if runtime.is_none()
@@ -512,25 +536,6 @@ impl McpSession {
             self.grants.retain(|g| g.account() != old);
         }
         reply(result)
-    }
-
-    // Rendering or refreshing the landing page must never start monitoring,
-    // prompt for permission, or leak a grant into a model call from the same tab.
-    fn sidebar_status(&mut self, runtime: &mut Option<Runtime>, caller: &Caller) -> Result<Value> {
-        if caller.scope().is_err() {
-            return Ok(handoff("missing_host_identity", "select_conversation"));
-        }
-        if let Some(status) = self.connect_for_request(runtime, caller)? {
-            return Ok(status);
-        }
-        let rt = runtime.as_mut().ok_or(Error::Denied)?;
-        if !self.grants.iter().any(|g| g.matches(rt, caller)) {
-            return Ok(json!({"status":"ok","bot":rt.account.name,"management":false}));
-        }
-        let mut summary = management::Command::List {}.execute(rt, caller, &mut self.grants)?;
-        summary["management"] = json!(true);
-        summary["hosts"] = json!(Host::ALL.map(Host::capabilities));
-        Ok(summary)
     }
 
     fn connect_for_request(
@@ -549,6 +554,45 @@ impl McpSession {
         }
         let status = request(runtime, caller, json!({"op":"status"}))?;
         Ok(runtime.is_none().then_some(status))
+    }
+
+    // The global page confirms changes in its own dialogs. It cannot read
+    // message bodies or create, use or revoke a conversation's access grant.
+    fn sidebar_call(
+        &mut self,
+        runtime: &mut Option<Runtime>,
+        caller: &Caller,
+        args: Value,
+    ) -> Result<Value> {
+        match args["op"].as_str() {
+            Some("status") if args == json!({"op":"status"}) => {
+                if let Some(status) = self.connect_for_request(runtime, caller)? {
+                    return Ok(status);
+                }
+                let rt = runtime.as_mut().ok_or(Error::Denied)?;
+                let mut summary =
+                    management::Command::List {}.execute(rt, caller, &mut self.grants)?;
+                summary["hosts"] = json!(Host::ALL.map(Host::capabilities));
+                return Ok(summary);
+            }
+            Some("source" | "preview" | "guilds" | "channels" | "threads" | "open_local") => {
+                return Ok(self.scoped_call(runtime, caller, args));
+            }
+            Some("manage")
+                if args["action"]
+                    .as_str()
+                    .is_some_and(|action| SIDEBAR_ACTIONS.contains(&action))
+                    && args.get("all").is_none() => {}
+            Some("apply") => {}
+            _ => return Err(Error::Denied),
+        }
+        let profile = args["op"] == "manage"
+            && matches!(args["action"].as_str(), Some("profiles" | "select_bot"));
+        if !profile && let Some(status) = self.connect_for_request(runtime, caller)? {
+            return Ok(status);
+        }
+        let (request, _) = Prepared::prepare(runtime.as_ref(), caller, args)?;
+        request.execute(runtime.as_mut(), &mut self.grants, &mut self.selected)
     }
 
     fn ask(
@@ -576,16 +620,17 @@ impl McpSession {
         if !profile_request && let Some(status) = self.connect_for_request(runtime, caller)? {
             return Ok(tool_reply(id, status));
         }
-        let (pending, message) = Approval::prepare(runtime.as_ref(), id, caller, args)?;
+        let (request, description) = Prepared::prepare(runtime.as_ref(), caller, args)?;
         let authorized = runtime
             .as_ref()
             .is_some_and(|rt| self.grants.iter().any(|grant| grant.matches(rt, caller)));
-        if !pending.needs_confirmation(authorized) {
+        if !request.needs_confirmation(authorized) {
             return Ok(tool_reply(
                 id,
-                pending.approve(runtime.as_mut(), &mut self.grants, &mut self.selected)?,
+                request.execute(runtime.as_mut(), &mut self.grants, &mut self.selected)?,
             ));
         }
+        let (pending, message) = request.into_approval(id, description)?;
         let mut form = json!({"jsonrpc":"2.0","id":pending.id,"method":"elicitation/create","params":{
             "mode":"form","message":message,
             "requestedSchema":{"type":"object","properties":{"allow":{"type":"boolean","title":"Allow this exact request"}},"required":["allow"]}
@@ -617,7 +662,8 @@ impl McpSession {
             json!({"status":"cancelled"})
         } else {
             pending
-                .approve(runtime.as_mut(), &mut self.grants, &mut self.selected)
+                .request
+                .execute(runtime.as_mut(), &mut self.grants, &mut self.selected)
                 .unwrap_or_else(|e| json!({"status":"error","reason":e.to_string()}))
         };
         Some(tool_reply(&call, outcome))
@@ -687,6 +733,7 @@ impl McpSession {
         let result = match packet["method"].as_str() {
             Some("initialize") => {
                 self.panel.initialize(params);
+                self.sidebar.initialize(params);
                 let version = params["protocolVersion"]
                     .as_str()
                     .filter(|v| {
@@ -717,7 +764,25 @@ impl McpSession {
             }
             Some("tools/list") => {
                 let agent = tool();
-                let manager = hosts::manager_tool(agent["inputSchema"].clone());
+                let mut schema = agent["inputSchema"].clone();
+                schema["properties"]["op"]["enum"] = json!([
+                    "status",
+                    "source",
+                    "preview",
+                    "apply",
+                    "manage",
+                    "guilds",
+                    "channels",
+                    "threads",
+                    "open_local"
+                ]);
+                schema["properties"]["action"] = json!({"type":"string","enum":SIDEBAR_ACTIONS});
+                if let Some(fields) = schema["properties"].as_object_mut() {
+                    for field in ["all", "query", "file", "receipt"] {
+                        fields.remove(field);
+                    }
+                }
+                let manager = hosts::manager_tool(schema);
                 json!({"tools":[agent,hosts::panel_tool(),manager]})
             }
             Some("tools/call")
@@ -726,37 +791,27 @@ impl McpSession {
                     Some("guild_relay" | "guild_relay_panel" | "guild_relay_manager")
                 ) =>
             {
-                let thread = hosts::request_target(params, caller.scope().ok().flatten());
                 let mut input = params.clone();
                 let caller = if params["name"] == "guild_relay_manager" {
-                    let args = &mut input["arguments"];
-                    if args.is_null() || *args == json!({}) {
-                        return Some(tool_reply(id, json!({"status":"ok","view":"embedded"})));
+                    match self.sidebar.request(&mut input) {
+                        Ok(None) => {
+                            return Some(tool_reply(id, json!({"status":"ok","view":"embedded"})));
+                        }
+                        Ok(Some((thread, view))) => Caller::Sidebar(thread, view),
+                        Err(reason) => {
+                            return Some(tool_reply(id, json!({"status":"error","reason":reason})));
+                        }
                     }
-                    // The page ID limits reuse of an approved grant across tabs.
-                    // It never substitutes for a host thread or a decision.
-                    let view = args
-                        .as_object_mut()
-                        .and_then(|a| a.remove("view_id"))
-                        .and_then(|v| {
-                            v.as_str()
-                                .filter(|s| {
-                                    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
-                                })
-                                .and_then(|s| u128::from_str_radix(s, 16).ok())
-                        });
-                    let Some(view) = view else {
-                        return Some(tool_reply(
-                            id,
-                            json!({"status":"error","reason":"missing_view_identity"}),
-                        ));
-                    };
-                    Caller::Sidebar(thread, view)
                 } else {
-                    Caller::Agent(thread)
+                    Caller::Agent(hosts::request_target(params, caller.scope().ok().flatten()))
                 };
                 let params = &input;
-                if let Some(profile) = self.selected.remove(&caller) {
+                // A profile switch must check the previous runtime for live
+                // listeners and replace it in place, even without a host form.
+                let switching = matches!(caller, Caller::Sidebar(..))
+                    && input["arguments"]["op"] == "manage"
+                    && input["arguments"]["action"] == "select_bot";
+                if !switching && let Some(profile) = self.selected.remove(&caller) {
                     if !matches!(profile.current_credentials(), Ok(true)) {
                         self.grants
                             .retain(|grant| !grant.matches(&profile, &caller));
@@ -791,7 +846,9 @@ impl McpSession {
         params: &Value,
     ) -> Value {
         let args = &params["arguments"];
-        let value = if params["name"] == "guild_relay_panel" {
+        let value = if matches!(caller, Caller::Sidebar(..)) {
+            reply(self.sidebar_call(runtime, caller, args.clone()))
+        } else if params["name"] == "guild_relay_panel" {
             if args.is_null() || args == &json!({}) {
                 self.panel.open(false, caller.scope().ok().flatten())
             } else {
@@ -807,7 +864,7 @@ impl McpSession {
                     tool_reply(id, json!({"status":"error","reason":e.to_string()}))
                 });
         } else {
-            self.agent_call(runtime, caller, args.clone())
+            self.scoped_call(runtime, caller, args.clone())
         };
         tool_reply(id, value)
     }
@@ -837,7 +894,7 @@ pub fn serve(mcp: bool) -> io::Result<()> {
             Ok(line) => {
                 let answer = match serde_json::from_str(&line) {
                     Ok(packet) if mcp => session.rpc(&mut runtime, &caller, packet),
-                    Ok(value) => Some(session.agent_call(&mut runtime, &caller, value)),
+                    Ok(value) => Some(session.scoped_call(&mut runtime, &caller, value)),
                     Err(_) if mcp => Some(
                         json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Invalid JSON"}}),
                     ),
@@ -914,7 +971,7 @@ mod tests {
         let mut runtime = None;
         let reader = Caller::Agent(Some("reader:local".into()));
         let input = json!({"op":"preview","link":"https://discord.com/channels/1/2/3"});
-        let preview = session.agent_call(&mut runtime, &reader, input.clone());
+        let preview = session.scoped_call(&mut runtime, &reader, input.clone());
         assert_eq!(preview["status"], "preview");
         assert_eq!(preview["access_checked"], false);
         assert_eq!(preview["spec"]["conversation"], "reader:local");
@@ -923,13 +980,13 @@ mod tests {
         let mut conflict = input;
         conflict["spec"] = preview["spec"].clone();
         assert_eq!(
-            session.agent_call(&mut runtime, &reader, conflict)["status"],
+            session.scoped_call(&mut runtime, &reader, conflict)["status"],
             "error"
         );
         let explicit = json!({"op":"preview","spec":{"guild":"1","channel":"2","conversation":"current","config":{"version":1}}});
         let agent = Caller::Agent(Some("analysis".into()));
         assert_eq!(
-            session.agent_call(&mut runtime, &agent, explicit)["spec"]["conversation"],
+            session.scoped_call(&mut runtime, &agent, explicit)["spec"]["conversation"],
             "analysis"
         );
         assert!(runtime.is_none());
@@ -946,7 +1003,7 @@ mod tests {
         ] {
             let mut input = extra;
             input["link"] = json!(link);
-            assert!(proposed_subscription(input, "a").is_err());
+            assert!(proposed_subscription(input, &Caller::Agent(Some("a".into()))).is_err());
         }
     }
 
@@ -978,8 +1035,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cross_thread_approval_uses_the_reviewed_route_and_preserves_existing_rules() {
+    fn subscription_fixture() -> Runtime {
         let mut account = Account::synthetic();
         account.fixture = Some(|_, path| {
             Ok(match path {
@@ -993,7 +1049,45 @@ mod tests {
                 _ => panic!("unexpected API call: {path}"),
             })
         });
-        let mut runtime = Some(Runtime::open(account, true).unwrap());
+        Runtime::open(account, true).unwrap()
+    }
+
+    #[test]
+    fn sidebar_can_create_edit_and_remove_without_a_conversation_grant() {
+        let mut runtime = Some(subscription_fixture());
+        let mut session = McpSession::default();
+        let caller = Caller::Sidebar("global".into(), 1);
+        let mut page = |args| session.sidebar_call(&mut runtime, &caller, args);
+        let saved = page(
+            json!({"op":"apply","link":"https://discord.com/channels/3/4",
+            "destination":"codex://threads/target","mode":"immediate","start":false}),
+        )
+        .unwrap();
+        assert_eq!(saved["state"], "stopped");
+        let id = &saved["id"];
+        let version = &saved["version"];
+        let mut spec = page(json!({"op":"manage","action":"details","id":id,"version":version}))
+            .unwrap()["spec"]
+            .clone();
+        assert_eq!(spec["conversation"], "target");
+        spec["task"] = json!("Summarize updates");
+        let edited = page(
+            json!({"op":"manage","action":"edit","item":{"id":id,"version":version},"spec":spec}),
+        )
+        .unwrap();
+        assert_eq!(edited["state"], "stopped");
+        assert!(page(json!({"op":"manage","action":"remove","id":id,"version":version})).is_err());
+        page(json!({"op":"manage","action":"remove","id":id,"version":edited["version"]})).unwrap();
+        assert_eq!(
+            page(json!({"op":"status"})).unwrap()["subscriptions"],
+            json!([])
+        );
+        assert!(session.pending.is_none() && session.grants.is_empty());
+    }
+
+    #[test]
+    fn cross_thread_approval_uses_the_reviewed_route_and_preserves_existing_rules() {
+        let mut runtime = Some(subscription_fixture());
         let mut session = McpSession {
             forms: true,
             ..Default::default()
@@ -1051,10 +1145,10 @@ mod tests {
             "other:target",
         ] {
             args["destination"] = json!(address);
-            assert!(proposed_subscription(args.clone(), "source").is_err());
+            assert!(proposed_subscription(args.clone(), &source).is_err());
         }
         args["destination"] = json!("target");
-        assert!(proposed_subscription(args, "reader:source").is_err());
+        assert!(proposed_subscription(args, &Caller::Agent(Some("reader:source".into()))).is_err());
     }
 
     #[test]
@@ -1148,12 +1242,12 @@ mod tests {
         let caller = Caller::Agent(Some("a".into()));
         let source = json!({"op":"source","link":"https://discord.com/channels/3/4","bot_id":"5"});
         assert_eq!(
-            session.agent_call(&mut runtime, &caller, source)["status"],
+            session.scoped_call(&mut runtime, &caller, source)["status"],
             "error"
         );
         let source = json!({"op":"source","link":"https://discord.com/channels/3/4"});
         assert_eq!(
-            session.agent_call(&mut runtime, &caller, source)["channel"],
+            session.scoped_call(&mut runtime, &caller, source)["channel"],
             "4"
         );
         let prompt = session
@@ -1209,50 +1303,114 @@ mod tests {
     #[test]
     fn sidebar_and_model_permissions_are_separate_even_in_the_same_thread() {
         let mut runtime = Some(Runtime::open(Account::synthetic(), true).unwrap());
-        let mut session = McpSession {
-            forms: true,
-            ..Default::default()
-        };
+        let sub = runtime.as_ref().unwrap().catalog.grant(serde_json::from_value(json!({
+            "guild":"3","channel":"4","conversation":"other","config":{"version":1},"task":"private-task"
+        })).unwrap()).unwrap();
+        let mut session = McpSession::default();
         let origin = Caller::Agent(None);
+        let mut rpc = |packet| session.rpc(&mut runtime, &origin, packet).unwrap();
         let call = |name: &str, mut args: Value| {
-            if name == "guild_relay_manager" {
+            if name == "guild_relay_manager" && args != json!({}) {
                 args["view_id"] = json!("a".repeat(32));
             }
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":name,"_meta":{"threadId":"shared"},"arguments":args}})
+                "params":{"name":name,"_meta":{"threadId":"shared"},"arguments":args}})
         };
-        let status = call("guild_relay_manager", json!({"op":"status"}));
-        let before = session.rpc(&mut runtime, &origin, status.clone()).unwrap();
-        assert_eq!(before["result"]["structuredContent"]["management"], false);
-        assert!(
-            before["result"]["structuredContent"]
-                .get("subscriptions")
-                .is_none()
+        let page = |args| call("guild_relay_manager", args);
+        let launch = page(json!({}));
+        let status = page(json!({"op":"status"}));
+        assert_eq!(
+            rpc(launch.clone())["result"]["structuredContent"]["status"],
+            "error"
         );
-        let grant = call(
-            "guild_relay_manager",
+        rpc(json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+            "params":{"clientInfo":{"name":"codex-mcp-client"}}}));
+        let mut model = launch.clone();
+        model["params"]["_meta"]["callId"] = json!("turn-call");
+        assert_eq!(rpc(model)["result"]["structuredContent"]["status"], "error");
+        assert_eq!(
+            rpc(status.clone())["result"]["structuredContent"]["reason"],
+            "sidebar_not_open"
+        );
+        assert_eq!(
+            rpc(launch)["result"]["structuredContent"]["view"],
+            "embedded"
+        );
+        for meta in [
+            json!({}),
+            json!({"threadId":"other"}),
+            json!({"threadId":"shared","sessionId":"x"}),
+            json!({"threadId":"shared","x-codex-turn-metadata":{}}),
+        ] {
+            let mut invalid = status.clone();
+            invalid["params"]["_meta"] = meta;
+            assert_eq!(
+                rpc(invalid)["result"]["structuredContent"]["status"],
+                "error"
+            );
+        }
+        let mut invalid = status.clone();
+        invalid["params"]["arguments"]["view_id"] = json!("invalid");
+        assert_eq!(
+            rpc(invalid)["result"]["structuredContent"]["reason"],
+            "missing_view_identity"
+        );
+        let summary = rpc(status.clone());
+        assert_eq!(
+            summary["result"]["structuredContent"]["subscriptions"][0]["destination"],
+            "other"
+        );
+        assert!(!summary.to_string().contains("private-task"));
+        let detail =
+            page(json!({"op":"manage","action":"details","id":sub.id,"version":sub.version}));
+        assert_eq!(
+            rpc(detail)["result"]["structuredContent"]["spec"]["task"],
+            "private-task"
+        );
+        for args in [
+            json!({"op":"read","id":sub.id}),
             json!({"op":"manage","action":"authorize"}),
-        );
-        let prompt = session.rpc(&mut runtime, &origin, grant).unwrap();
-        let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"allow":true}}});
-        session.rpc(&mut runtime, &origin, accept).unwrap();
-        let mut other = status.clone();
-        other["params"]["arguments"]["view_id"] = json!("b".repeat(32));
-        let gated = session.rpc(&mut runtime, &origin, other.clone()).unwrap();
-        assert_eq!(gated["result"]["structuredContent"]["management"], false);
-        other["params"]["_meta"] = json!({});
-        let missing = session.rpc(&mut runtime, &origin, other).unwrap();
+            json!({"op":"manage","action":"revoke"}),
+            json!({"op":"manage","action":"control","operation":"stop","all":true}),
+            json!({"op":"apply","link":"https://discord.com/channels/3/4"}),
+        ] {
+            assert_eq!(
+                rpc(page(args))["result"]["structuredContent"]["status"],
+                "error"
+            );
+        }
+        let model = call("guild_relay", json!({"op":"status"}));
         assert_eq!(
-            missing["result"]["structuredContent"]["reason"],
-            "missing_host_identity"
+            rpc(model)["result"]["structuredContent"]["subscriptions"],
+            json!([])
         );
-        let ready = session.rpc(&mut runtime, &origin, status).unwrap();
-        assert_eq!(ready["result"]["structuredContent"]["management"], true);
-        let model = call("guild_relay", json!({"op":"manage","action":"list"}));
+        let list = call("guild_relay", json!({"op":"manage","action":"list"}));
         assert_eq!(
-            session.rpc(&mut runtime, &origin, model).unwrap()["method"],
-            "elicitation/create"
+            rpc(list.clone())["result"]["structuredContent"]["reason"],
+            "host_approval_unavailable"
         );
+        session.forms = true;
+        let prompt = session.rpc(&mut runtime, &origin, list).unwrap();
+        assert_eq!(prompt["method"], "elicitation/create");
+        let mut rpc = |packet| session.rpc(&mut runtime, &origin, packet).unwrap();
+        let update = page(
+            json!({"op":"manage","action":"control","operation":"interval","interval_seconds":55,
+            "items":[{"id":sub.id,"version":sub.version}]}),
+        );
+        assert_eq!(
+            rpc(update.clone())["result"]["structuredContent"]["status"],
+            "ok"
+        );
+        assert_eq!(
+            rpc(update)["result"]["structuredContent"]["status"],
+            "error"
+        );
+        assert_eq!(
+            rpc(status)["result"]["structuredContent"]["subscriptions"][0]["interval_seconds"],
+            55
+        );
+        assert_eq!(session.pending.unwrap().id, prompt["id"]);
+        assert!(session.grants.is_empty());
     }
 
     #[test]
@@ -1290,7 +1448,7 @@ mod tests {
         );
         for op in ["read", "history", "attachment", "ack"] {
             assert_eq!(
-                session.agent_call(&mut rt, &caller, json!({"op":op,"id":sub.id}))["status"],
+                session.scoped_call(&mut rt, &caller, json!({"op":op,"id":sub.id}))["status"],
                 "error"
             );
         }
