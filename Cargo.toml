@@ -1,6 +1,6 @@
 [package]
 name = "guild-relay"
-version = "0.1.1-test.5"
+version = "0.1.1-test.6"
 authors = ["ia319"]
 edition = "2024"
 description = "A local Discord message bridge for AI agents"
